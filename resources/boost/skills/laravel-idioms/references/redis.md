@@ -58,7 +58,7 @@ Predis: `read_write_timeout` for `read_timeout`, `ssl => ['peer_name' => ...]` f
 ```php
 // config/cache.php, stores.redis
 'connection' => env('REDIS_CACHE_CONNECTION', 'cache'),
-'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'cache'),   // skeleton: 'default'
+'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', env('REDIS_CACHE_CONNECTION', 'cache')),   // skeleton: 'default'
 ```
   The skeleton splits them so `cache:clear` (FLUSHDB of the cache database) doesn't drop held locks. Keep the split where people run `cache:clear` and the node allows FLUSHDB. Under an ACL with `-@dangerous` it can't run, so the split buys nothing.
 - **An app already on Redis keeps its lock connection, database and prefix.** Old and new hosts must agree on the lock key during a deploy, so never move them as a side effect of other work.
@@ -191,6 +191,7 @@ While old and new hosts run together they use different stores. `Cache::lock`, `
 - Expect a cold cache and reset counters. Changing `SESSION_DRIVER` logs everyone out.
 - Smoke-test the new node from the new release: old code without the `scheme` key can't reach a TLS-only node. Rolling back to the `database` store serves whatever it held before the switch, so clear it (or change `cache.prefix`) before switching back.
 - Every `ShouldBeUnique` job has a unique-for time (`#[UniqueFor]` on 13.x; `$uniqueFor` or `uniqueFor()` on 11.x and 12.x): a Redis lock created with 0 seconds never expires, a database lock lasts 24 h.
+- Queued `ShouldBeUnique` jobs hold their lock in the old store. After the switch a new dispatch takes the same lock in the new store and queues a duplicate, and the old job's release hits the new store. Drain them first (stop dispatching, let the queue empty), or keep their `uniqueVia()` store on the old backend until they finish.
 - **Never `cache:clear` or `optimize:clear` (it clears the default store) when the cache connection's database is shared with queues or sessions.** Redis `flush()` is FLUSHDB of that database and ignores the prefix. The skeleton keeps the cache in db 1, but `REDIS_URL` with a `/db` path, `REDIS_CACHE_DB=0` and cluster mode (db 0 only, see Connection config) all collapse it. Under an ACL on a node shared with other apps it fails by design. 13.24+ adds `cache:clear --locks`.
 
 ## Eviction
