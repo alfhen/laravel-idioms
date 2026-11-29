@@ -57,14 +57,6 @@ Left out because unverified: MemoryDB, Upstash, Memorystore and Redis Cloud spec
 
 1. Hidden tests: 181/181 against 169/181 (`prev`) and 33/37 (`plain`). persistent-valkey separates the arms (45/45 against 33/45 and 11/15); the other new tasks are at the ceiling for every arm. **Met.**
 2. Judge mean on targets: 7.40 / 7.10 against 7.80 / 7.55. **Not met.** valkey-outage scores above v0.5.1 in both replicates. valkey-cache stays lower: its builds now use database 0 and `max_retries => 0`, and the judges dock the `SELECT 0` a set `database` sends, plus docs and timing comments. On persistent-valkey the judges keep asking for a `persistent_id` that phpredis ignores, and dock a real cost of `max_retries => 0` (a mid-request drop makes the next lock or write throw), which the text states with an alternative.
-3. Regression mean ≥ `prev` − 0.3 in both replicates, regression hidden tests not lower, probe simplicity ≥ `prev` − 0.5.
-  4. The skill fired in every `skill` and `prev` build.
-- **Revise loop (at most two, then one more on request):** from target-task judge findings only; rebuild `skill` on the tasks a revision could touch. Revisions 3 to 5 (one connection for cache and locks; database 0 on a shared node; `max_retries => 0` under a time budget) were added at the maintainer's request after the PR opened.
-
-## Outcome
-
-1. Hidden tests: 181/181 against 169/181 (`prev`) and 33/37 (`plain`). persistent-valkey separates the arms (45/45 against 33/45 and 11/15); the other new tasks are at the ceiling for every arm. **Met.**
-2. Judge mean on targets: 6.47 / 7.08 against 7.47 / 7.08. **Not met** in replicate 1, met in replicate 2. A third revision (one connection for cache and locks when a store first moves to Redis) lifted valkey-outage above v0.5.1 in both replicates. valkey-cache stays lower: its builds keep the cache in database 1, which needs a `SELECT` grant on a shared ACL node. On persistent-valkey (lower in replicate 1, level in replicate 2) the judges listed none of the `prev` builds' lock leaks and asked for a `persistent_id` that phpredis ignores, but they also docked a real cost of `max_retries => 0` (a mid-request drop makes the next lock or write throw), which the text now states with an alternative.
 3. Regression 7.97 / 7.75 against 7.81 / 7.97, regression hidden tests 74/74 for both, probe simplicity 8.00 / 8.50 against 7.00 / 8.00. **Met.**
 4. The skill fired in 56/56 builds. **Met.**
 
