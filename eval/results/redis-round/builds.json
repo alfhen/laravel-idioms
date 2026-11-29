@@ -508,7 +508,7 @@
   "build": "valkey-cache-skill-1",
   "task": "valkey-cache",
   "arm": "skill",
-  "seconds": 136,
+  "seconds": 125,
   "cost_usd": 0.52,
   "skills": [
    "laravel-idioms"
@@ -521,27 +521,25 @@
   "build": "valkey-cache-skill-2",
   "task": "valkey-cache",
   "arm": "skill",
-  "seconds": 155,
-  "cost_usd": 0.62,
-  "skills": [
-   "laravel-idioms"
-  ],
-  "skill_files_read": [
-   "laravel-idioms/references/caching.md"
-  ]
- },
- {
-  "build": "valkey-cache-skill-3",
-  "task": "valkey-cache",
-  "arm": "skill",
-  "seconds": 97,
-  "cost_usd": 0.48,
+  "seconds": 129,
+  "cost_usd": 0.59,
   "skills": [
    "laravel-idioms"
   ],
   "skill_files_read": [
    "laravel-idioms/references/redis.md"
   ]
+ },
+ {
+  "build": "valkey-cache-skill-3",
+  "task": "valkey-cache",
+  "arm": "skill",
+  "seconds": 125,
+  "cost_usd": 0.52,
+  "skills": [
+   "laravel-idioms"
+  ],
+  "skill_files_read": []
  },
  {
   "build": "valkey-outage-plain-1",
@@ -593,34 +591,40 @@
   "build": "valkey-outage-skill-1",
   "task": "valkey-outage",
   "arm": "skill",
-  "seconds": 109,
-  "cost_usd": 0.45,
+  "seconds": 322,
+  "cost_usd": 0.69,
   "skills": [
    "laravel-idioms"
   ],
-  "skill_files_read": []
+  "skill_files_read": [
+   "laravel-idioms/references/redis.md"
+  ]
  },
  {
   "build": "valkey-outage-skill-2",
   "task": "valkey-outage",
   "arm": "skill",
-  "seconds": 388,
-  "cost_usd": 0.67,
+  "seconds": 132,
+  "cost_usd": 0.58,
   "skills": [
    "laravel-idioms"
   ],
-  "skill_files_read": []
+  "skill_files_read": [
+   "laravel-idioms/references/redis.md"
+  ]
  },
  {
   "build": "valkey-outage-skill-3",
   "task": "valkey-outage",
   "arm": "skill",
-  "seconds": 97,
-  "cost_usd": 0.46,
+  "seconds": 106,
+  "cost_usd": 0.45,
   "skills": [
    "laravel-idioms"
   ],
-  "skill_files_read": []
+  "skill_files_read": [
+   "laravel-idioms/references/redis.md"
+  ]
  },
  {
   "build": "valkey-queue-plain-1",
@@ -1181,6 +1185,78 @@
   "arm": "draft",
   "seconds": 120,
   "cost_usd": 0.58,
+  "skills": [
+   "laravel-idioms"
+  ],
+  "skill_files_read": []
+ },
+ {
+  "build": "valkey-cache-rev2-1",
+  "task": "valkey-cache",
+  "arm": "rev2",
+  "seconds": 136,
+  "cost_usd": 0.52,
+  "skills": [
+   "laravel-idioms"
+  ],
+  "skill_files_read": [
+   "laravel-idioms/references/redis.md"
+  ]
+ },
+ {
+  "build": "valkey-cache-rev2-2",
+  "task": "valkey-cache",
+  "arm": "rev2",
+  "seconds": 155,
+  "cost_usd": 0.62,
+  "skills": [
+   "laravel-idioms"
+  ],
+  "skill_files_read": [
+   "laravel-idioms/references/caching.md"
+  ]
+ },
+ {
+  "build": "valkey-cache-rev2-3",
+  "task": "valkey-cache",
+  "arm": "rev2",
+  "seconds": 97,
+  "cost_usd": 0.48,
+  "skills": [
+   "laravel-idioms"
+  ],
+  "skill_files_read": [
+   "laravel-idioms/references/redis.md"
+  ]
+ },
+ {
+  "build": "valkey-outage-rev2-1",
+  "task": "valkey-outage",
+  "arm": "rev2",
+  "seconds": 109,
+  "cost_usd": 0.45,
+  "skills": [
+   "laravel-idioms"
+  ],
+  "skill_files_read": []
+ },
+ {
+  "build": "valkey-outage-rev2-2",
+  "task": "valkey-outage",
+  "arm": "rev2",
+  "seconds": 388,
+  "cost_usd": 0.67,
+  "skills": [
+   "laravel-idioms"
+  ],
+  "skill_files_read": []
+ },
+ {
+  "build": "valkey-outage-rev2-3",
+  "task": "valkey-outage",
+  "arm": "rev2",
+  "seconds": 97,
+  "cost_usd": 0.46,
   "skills": [
    "laravel-idioms"
   ],

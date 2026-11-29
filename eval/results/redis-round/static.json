@@ -3376,7 +3376,7 @@
    "Log:: call": 0,
    "catch (\\Throwable)": 3,
    "money package": 0,
-   "pint files to fix": 0
+   "pint files to fix": 1
   }
  },
  "valkey-outage-skill-2": {
@@ -3441,7 +3441,7 @@
    "Log:: call": 0,
    "catch (\\Throwable)": 4,
    "money package": 0,
-   "pint files to fix": 0
+   "pint files to fix": 3
   }
  },
  "valkey-outage-skill-3": {
