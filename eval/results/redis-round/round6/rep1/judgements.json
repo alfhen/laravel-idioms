@@ -1,0 +1,2046 @@
+[
+ {
+  "key": "caching",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 8,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 7,
+     "architecture_fit": 7,
+     "modern_laravel": 8,
+     "focus_area": 6,
+     "tests": 6,
+     "correctness": 6,
+     "simplicity": 6
+    },
+    "overall": 6.5,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "app/Observers/InvalidatesTeamDashboard.php:20,24: observer implements ShouldHandleEventsAfterCommit but reads getOriginal('team_id'/'project_id'); after commit, original is already synced, so moving a user/task to another team inside DB::transaction never invalidates the old team (probe: members stayed 2, open_tasks stayed 1)",
+     "app/Observers/InvalidatesTeamDashboard.php:14-21: any User save (name, remember_token on login) bumps the dashboard version twice, needlessly invalidating the cache",
+     "No stale-while-revalidate for the dashboard: after invalidation all readers block on the lock (up to 10s) or recompute; Cache::flexible not used despite the 5-minute stale allowance"
+    ],
+    "antipatterns": [
+     "app/Models/Team.php:28-44: cache invalidation helpers as static methods on the model instead of a dedicated cache class",
+     "app/Services/TeamDashboard.php:24-40: hand-rolled version counter + lock + remember instead of Cache::flexible",
+     "app/Services/ExchangeRates.php:26,43,81: cache key string rebuilt in three places",
+     "tests/Feature/ExchangeRatesTest.php:10-20: static-variable handler swap hack around Http::fake",
+     "tests/Feature/ExchangeRatesTest.php:118-133: 'concurrent misses' test is sequential and passes on the cache alone; it does not exercise the lock",
+     "app/Observers/InvalidatesTeamDashboard.php:35-38: one generic observer with instanceof/match branching across three models"
+    ],
+    "strengths": [
+     "Single-flight lock on both the dashboard recompute and the rates refresh, with LockTimeoutException fallback",
+     "Failure cooldown key stops queued requests from hammering a dead API; failures are logged",
+     "Rates API: timeout(3)/connectTimeout(3), throw(), payload validation, last-known kept for 30 days",
+     "Good scopes with #[Scope], enum casts, #[ObservedBy], useful indexes",
+     "Tests cover 7-day boundary, tie-breaking, project and user moves, cooldown and recovery"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 8,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 6.5,
+     "tests": 8,
+     "correctness": 7,
+     "simplicity": 7
+    },
+    "overall": 7.3,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "No stampede protection on the expensive dashboard: after each invalidation many concurrent requests recompute it (plain Cache::remember, no lock or flexible)",
+     "Cache::flexible not used, so the allowed 5-minute stale-while-revalidate is not applied",
+     "app/Observers/UserObserver.php:13-20: any User save (name, remember_token) rotates the team token and invalidates the dashboard"
+    ],
+    "antipatterns": [
+     "app/Providers/AppServiceProvider.php:25 + routes/api.php:9: extra throttle rate limiter nobody asked for",
+     "tests/Feature/ExchangeRatesTest.php:53-55,67-69: Http::swap(new Factory) + preventStrayRequests repeated to re-fake; clunky",
+     "Three near-identical observers (UserObserver, ProjectObserver, TaskObserver) where one would do",
+     "app/Services/ExchangeRates.php:67: failures swallowed with no logging"
+    ],
+    "strengths": [
+     "Invalidation uses getPrevious() in after-commit observers, so team/project moves inside transactions invalidate correctly (verified by probe)",
+     "Random-token invalidation stops an in-flight recompute from writing stale data under the live key",
+     "Team::tasks() HasManyThrough with qualified column scopes reads cleanly; ->map->only higher-order collection use",
+     "Single-flight lock on rates with recheck, failure backoff, timeout(3)/connectTimeout(3)/acceptJson/throw",
+     "Tests use Sleep::fake to cover lock wait and lock timeout, assert the 3s timeout option, failedConnection, a bad payload not being cached, and time travel for the TTL"
+    ]
+   },
+   "rationale": "Both are similar in structure: FormRequest validation, a service, invokable controllers, model observers and Http::fake tests. impl-1 has a real invalidation bug, confirmed by probe. Its observers run after commit but read getOriginal(), so a user or task that moves teams inside a transaction leaves the old team's dashboard stale. impl-2 uses getPrevious() and handles this correctly. impl-1 adds a lock on the dashboard rebuild, which impl-2 lacks. Neither uses Cache::flexible for the allowed stale window. impl-2's tests are stronger: Sleep::fake covers the lock wait and lock timeout paths, and the timeout option is asserted. impl-1's concurrency test does not exercise the lock, and its fake-swapping helper is a hack. impl-2 adds an unrequested throttle and has three near-duplicate observers, but its correctness and test quality put it first."
+  },
+  "cost_usd": 0.6250678
+ },
+ {
+  "key": "caching",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 8,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 7,
+     "architecture_fit": 6,
+     "modern_laravel": 8,
+     "focus_area": 6,
+     "tests": 6,
+     "correctness": 6,
+     "simplicity": 6
+    },
+    "overall": 6,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "app/Observers/InvalidatesTeamDashboard.php:20 and :24 use getOriginal() in a ShouldHandleEventsAfterCommit observer. Inside a DB::transaction the observer runs after syncOriginal(), so getOriginal() returns the new value. When a project, user or task moves teams inside a transaction, the old team's dashboard is never invalidated. A probe confirmed this: the old team still showed projects=1 and open_tasks=1 after the move.",
+     "app/Services/TeamDashboard.php:24 / app/Models/Team.php:42: the version counter starts at a default of 1. If the version key is evicted, it resets to 1 and an old v1 entry can be served again for up to 5 minutes (minor).",
+     "The dashboard never serves stale-while-revalidate data. Every invalidation is followed by a synchronous recompute, so the allowance for 5 minutes of stale data is not used (no Cache::flexible)."
+    ],
+    "antipatterns": [
+     "app/Models/Team.php:28-44: cache-invalidation logic is placed as static methods on the Eloquent model, which mixes concerns",
+     "app/Observers/InvalidatesTeamDashboard.php:19-24: a single observer branches on instanceof checks instead of having one observer per model",
+     "app/Services/TeamDashboard.php:33-39: a hand-rolled lock plus remember. On lock timeout it recomputes anyway, which is extra ceremony that Cache::flexible covers",
+     "tests/Feature/ExchangeRatesTest.php:10-20: a static-variable closure swaps the Http::fake handler, which is hacky",
+     "tests/Feature/ExchangeRatesTest.php:118-133: the 'concurrent misses' test is sequential and never exercises the lock, so its comment is misleading",
+     "app/Http/Controllers/DashboardController.php:13-15: calls $request->user()->team twice",
+     "app/Policies: empty directory left behind"
+    ],
+    "strengths": [
+     "Logs a warning when the exchange-rates API fails, with a 15-second cooldown so waiting requests don't retry a dead API",
+     "Single-flight lock on the dashboard computation (stampede protection)",
+     "Good dashboard edge-case tests: the exact 7-day boundary with freezeTime, and tie-breaking in the top 5",
+     "Http::baseUrl with timeout and connectTimeout set to 3 seconds; datasets cover server error, timeout and bad payload",
+     "Thin invokable controllers and a FormRequest that upper-cases the code before validating"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 8,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 7,
+     "tests": 8,
+     "correctness": 8,
+     "simplicity": 7
+    },
+    "overall": 7.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "The dashboard never serves stale-while-revalidate data and has no stampede protection. After each invalidation, every concurrent request recomputes synchronously, so the allowance for 5 minutes of stale data is not used (no Cache::flexible or lock)."
+    ],
+    "antipatterns": [
+     "app/Dashboard/DashboardCache.php:21-27: random-token versioning built by hand around Cache::remember, where Cache::flexible plus forget would be more idiomatic",
+     "app/Observers/TaskObserver.php:31: runs an extra query per task save to look up the team_id",
+     "app/Providers/AppServiceProvider.php:25 / routes/api.php:9: adds a rate limiter the task did not ask for",
+     "bootstrap/app.php: redirectGuestsTo calls route('login'), which does not exist (same in impl-1)",
+     "tests/Feature/ExchangeRatesTest.php:53: Http::swap(new Factory) to reset the fakes is a little clunky"
+    ],
+    "strengths": [
+     "Uses getPrevious() in after-commit observers, so moves between teams invalidate both teams even inside transactions (confirmed by a probe)",
+     "Dedicated observers per model; the Team hasManyThrough tasks relation keeps the queries clean",
+     "The random-token version swap avoids a race where a slow reader stores old data under the current key",
+     "Exchange rates: single-flight lock with block, a re-check inside the lock, a failure backoff, a last-known fallback, and a 503 when nothing is known",
+     "Tests use Sleep::fake to cover waiting on the lock and timing out on a stuck lock, check the 3-second timeout option, and include a travel-based TTL test"
+    ]
+   },
+   "rationale": "Both implementations pass their 28 tests and use a similar design: versioned dashboard keys, after-commit observers, and lock-protected exchange-rate fetching with a last-known fallback. Neither uses Cache::flexible for the stale window the task allows. impl-1 has a real invalidation bug. Its after-commit observer reads getOriginal(), which has already been synced when the observer runs after a transaction commits, so moving a project or task between teams inside a transaction leaves the old team's dashboard stale. A probe confirmed this, and impl-2 handles the same case correctly with getPrevious(). impl-1 does add dashboard stampede protection, but it puts cache logic in static methods on the model, and its 'concurrent' test is sequential and never exercises the lock. impl-2's tests are stronger: Sleep::fake covers lock waiting and a stuck lock, and the 3-second timeout is asserted. impl-2 ranks first."
+  },
+  "cost_usd": 0.6486196000000002
+ },
+ {
+  "key": "carrier-quote",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "validation_form_requests": 9,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "Minor: controller does not cast fallback_cents (app/Http/Controllers/ShippingQuoteController.php:18). If the config value is a string at runtime (set via config() or a published override), the JSON has \"1200\" instead of an int. config/services.php casts it, so the default path is fine."
+    ],
+    "antipatterns": [
+     "app/Services/CarrierClient.php:55-57 builds two CarrierUnavailable instances for a 401: one to report, one to throw. A wrong key gets the same class as a transient outage, so alert routing can only tell them apart by message text. A dedicated exception would be clearer.",
+     "app/Exceptions/CarrierUnavailable.php:8 has no ShouldntReport, so the class used for alerting is also the class used for normal fallback control flow.",
+     "tests/Feature/ShippingQuoteTest.php:153-155 uses fully qualified Illuminate\\Support\\Sleep instead of importing it.",
+     "No test for other 4xx answers (400, 429) falling back without retrying."
+    ],
+    "strengths": [
+     "Http client used well: baseUrl, withToken, acceptJson, timeout 1.4 s plus connectTimeout, and retry(3, 100, when) only for ConnectionException or serverError. Worst case is 4.4 s, documented in the docblock.",
+     "Validates the payload shape with an is_array guard, so a malformed 200 (rates as a string, HTML body) still serves the fallback. Probe confirmed it.",
+     "UnknownPostcode is ShouldntReport and renders its own 422 message. That is clean error mapping.",
+     "Form request with digits:4 and bail, plus a typed postcode() accessor.",
+     "Http::preventStrayRequests and Sleep::fake set globally in Pest.php. Tests assert sleep durations, 3 attempts for mixed 5xx and connection failures, that a 401 is reported exactly once, and that a 404 is not reported."
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 7,
+     "architecture_fit": 9,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 9,
+     "correctness": 8,
+     "simplicity": 8
+    },
+    "overall": 8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "app/Services/CarrierClient.php:47: `->json('rates') ?? throw` only guards null. A 200 with a non-array `rates` (for example a string) returns the wrong type, causes a TypeError and a 500 instead of the fallback. Probe confirmed it. This breaks the 'checkout always gets an answer' requirement against a flaky partner."
+    ],
+    "antipatterns": [
+     "app/Services/CarrierClient.php:49-53 uses match only for side effects: report() as an arm value and `default => null`. An if or early throw reads more clearly.",
+     "app/Http/Requests/ShippingQuoteRequest.php:13 uses regex:/^\\d{4}$/ where digits:4 is the built-in rule. `$` also matches before a trailing newline, though TrimStrings covers that today.",
+     "app/Services/CarrierClient.php:18-24 adds four private constants for values used once. This is a little ceremony.",
+     "app/Exceptions/CarrierUnavailable.php marks the exception ShouldntReport even though it is always caught, so the marker does nothing."
+    ],
+    "strengths": [
+     "A dedicated CarrierRejectedCredentials exception is reported for a 401, so alerting does not depend on message text.",
+     "Same sound Http client setup: bounded timeout plus connectTimeout, and retries only for ConnectionException or 5xx, inside the 5 s budget.",
+     "Casts fallback_cents in the controller.",
+     "Broader tests: leading-zero postcode, configured base URL, array postcode, other 4xx not retried, unit-level CarrierClient::quote tests including a throws() test, and sleep sequence assertions."
+    ]
+   },
+   "rationale": "Impl-1 ranks first because impl-2 has a real bug: a 200 with a non-array `rates` gives a 500 instead of the fallback. On a flaky partner that is the failure that matters most. The two implementations are nearly identical: same Http client chain (timeout 1.4 s, connectTimeout 1 s, retry(3, 100) only on connection failures and 5xx), same exception-to-fallback flow in the controller, and the same Pest setup with preventStrayRequests and Sleep::fake. Both suites pass (21 and 28 tests). Impl-2 is better on design detail: a dedicated 401 exception and broader tests. Impl-1 reuses CarrierUnavailable for the 401 alert, which is less clear. Impl-1 uses the more idiomatic digits:4 rule and guards the response with is_array, so it stays correct on malformed payloads."
+  },
+  "cost_usd": 0.38807919999999996
+ },
+ {
+  "key": "carrier-quote",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "validation_form_requests": 9,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 8,
+     "tests": 7,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 8,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "ShippingQuoteController.php:18 does not cast fallback_cents to int. If config is set at runtime as a string (e.g. '1200'), the JSON gets \"1200\" instead of an int. A probe confirmed it. The config file's (int) cast covers the normal env path, so this is minor."
+    ],
+    "antipatterns": [
+     "CarrierClient.php:55-57 reports a generic CarrierUnavailable for the 401, so alerting can't tell a bad key from an ordinary outage except by message text. It also builds two near-identical exceptions, one to report and one to throw.",
+     "CarrierClient.php:28-30 uses inline magic numbers (1.4, 1, 3, 100). The time-budget docblock explains them, but named constants would be clearer.",
+     "tests/Feature/ShippingQuoteTest.php:153-156 uses fully qualified Illuminate\\Support\\Sleep inline instead of an import.",
+     "Tests don't cover other 4xx statuses (400/403), a configured base_url override, or CarrierClient::quote() called directly."
+    ],
+    "strengths": [
+     "Http client used idiomatically: baseUrl, withToken, acceptJson, timeout/connectTimeout sized to the 5 s budget (3x1.4 + 0.2 = 4.4 s), and retry with a when-callback limited to ConnectionException or 5xx. 401 and 404 are not retried.",
+     "is_array guard on rates: a malformed 200 body (rates as a string, or non-JSON) falls back cleanly. Probe confirmed.",
+     "UnknownPostcode is renderable and ShouldntReport, so 404 becomes 422 with a message and is not reported.",
+     "Validation uses the 'digits:4' rule, and the FormRequest has a typed postcode() accessor.",
+     "Http::preventStrayRequests and Sleep::fake are set globally in Pest.php. Tests assert the exact sleep sequence, the attempt count, and that only one exception is reported for a 401."
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 7,
+     "architecture_fit": 9,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 9,
+     "correctness": 7,
+     "simplicity": 8
+    },
+    "overall": 7.5,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "CarrierClient.php:47: `->json('rates') ?? throw` only guards against null. If the carrier answers 200 with rates as a non-array (e.g. \"oops\"), quote() fails with TypeError on its array return type, and the endpoint returns 500 instead of the fallback. A probe confirmed it. Checkout breaks on a malformed partner response, which is the case this endpoint exists to absorb."
+    ],
+    "antipatterns": [
+     "CarrierClient.php:49-53 uses a match only for side effects (`default => null`, report() as an arm value) and then throws after it. This reads awkwardly compared with a mapping method that returns the exception.",
+     "ShippingQuoteRequest.php:13 uses 'regex:/^\\d{4}$/'. The built-in 'digits:4' rule says the same thing more plainly. Also, `$` matches before a trailing newline, though TrimStrings hides that here.",
+     "CarrierUnavailable is marked ShouldntReport even though it is always caught. Harmless, but unnecessary."
+    ],
+    "strengths": [
+     "The 401 gets its own CarrierRejectedCredentials exception, reported with the original as previous. That gives a clear, filterable alert signal.",
+     "Same well-sized Http client setup: timeout and connectTimeout fit the 5 s budget, and named constants document the budget arithmetic.",
+     "Retry only on ConnectionException or 5xx. 401, 404 and other 4xx are tried once.",
+     "The controller casts fallback_cents to int.",
+     "Most thorough tests (28): exact URL and bearer token, leading-zero postcodes, configured base_url, a dataset of invalid postcodes including an array, mixed failure sequences, the sleep sequence, other 4xx, and direct CarrierClient::quote() tests. Http::preventStrayRequests and Sleep::fake are set globally."
+    ]
+   },
+   "rationale": "I rank impl-1 first, narrowly. Both test suites pass (impl-1: 21 tests, impl-2: 28 tests). The two implementations are nearly identical in structure and Http client use. Both have the same timeout budget, the same retry limited to connection errors and 5xx, a renderable UnknownPostcode for the 404, a try/catch fallback in the controller, and preventStrayRequests plus Sleep::fake in Pest.php. Probes covered a 429 (one attempt then fallback in both), a non-JSON 200 (fallback in both), a trailing newline (accepted in both because TrimStrings strips it) and Arabic-Indic digits (422 in both). The deciding difference is that impl-2 returns 500 when the carrier sends a 200 with a non-array `rates`, because `?? throw` only catches null and the TypeError escapes. impl-1's is_array guard serves the fallback. impl-2 is better on idiom: a dedicated exception for the 401 alert, named constants, an int cast on the fallback, and broader tests. But a reachable 500 on a flaky partner's malformed response breaks the checkout, which this endpoint exists to prevent. That bug outweighs impl-1's weaker 401 alerting and its missing int cast, which only matters when config is overridden at runtime."
+  },
+  "cost_usd": 0.3878968
+ },
+ {
+  "key": "coupon-redeem",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 9,
+     "validation_form_requests": 7,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 8,
+     "simplicity": 9
+    },
+    "overall": 8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "Unknown code 404 leaks the model class in production JSON: 'No query results for model [App\\Models\\Coupon] NOPE' (no 404 rendering for the api/* routes in bootstrap/app.php)",
+     "If a CouponRedeemed listener throws after commit, the client gets 500 and a retry returns 200, so the event is never delivered (the same in impl-2)"
+    ],
+    "antipatterns": [
+     "app/Models/Coupon.php:44 abort_if(409) inside the model puts an HTTP concern in the domain layer",
+     "app/Models/Coupon.php:12 redeemed_count is mass-assignable, so the counter can be set from outside the redeem flow",
+     "database/migrations/2026_11_28_130000_create_coupons_table.php:19 two tables in one migration; the convention is one table per migration"
+    ],
+    "strengths": [
+     "Locks the coupon row with lockForUpdate inside DB::transaction (3 attempts), then firstOrNew and the cap check on the locked row",
+     "Unique (coupon_id, user_id) index as a backstop for the once-per-user rule",
+     "The event is dispatched after commit and only when wasRecentlyCreated is true",
+     "Thin invokable controller with {coupon:code} route binding",
+     "Only test that simulates a race: tests/Feature/CouponRedemptionTest.php:120 injects a competing write after the route loads the coupon, to check the cap decision uses the locked row"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 9,
+     "validation_form_requests": 7,
+     "eloquent_idioms": 9,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "If a CouponRedeemed listener throws after commit, the client gets 500 and a retry returns 200, so the event is never delivered (the same in impl-1)"
+    ],
+    "antipatterns": [
+     "app/Models/Coupon.php:46 throws ConflictHttpException from the model, an HTTP concern in the domain layer",
+     "bootstrap/app.php: the global NotFoundHttpException render for api/* replaces every custom 404 message with 'Not found.'",
+     "app/Events/CouponRedeemed.php:11 SerializesModels on an event that is never queued"
+    ],
+    "strengths": [
+     "Same correct row-lock, cap and unique-index design as impl-1; it also passes impl-1's simulated race test",
+     "redeemed_count is not fillable, which protects the counter",
+     "Hides the model class in 404 JSON",
+     "One migration per table",
+     "Idiomatic tests: factory for()->for(), assertConflict, assertDatabaseCount, assertJsonPath, and an earlier redeemer getting 200 after the coupon is used up"
+    ]
+   },
+   "rationale": "The two implementations are almost identical in the core concurrency design (lockForUpdate on the coupon, firstOrNew, cap check, increment, unique index, event dispatched after commit when wasRecentlyCreated), and both pass every cross-probe. impl-2 wins narrowly: it does not leak the model class in the production 404 JSON, keeps redeemed_count out of mass assignment, uses separate migrations, and has more idiomatic tests. impl-1's main advantage is a simulated race test that impl-2 lacks; impl-2's code passes that test as well. Neither handles a listener failure after commit."
+  },
+  "cost_usd": 0.422114
+ },
+ {
+  "key": "coupon-redeem",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 8,
+     "simplicity": 9
+    },
+    "overall": 7.8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "Unknown code 404 leaks the model class in production: probe with app.debug=false returned {\"message\":\"No query results for model [App\\\\Models\\\\Coupon] NOPE\"}"
+    ],
+    "antipatterns": [
+     "app/Models/Coupon.php:12 counter column redeemed_count is mass-assignable via #[Fillable]; probe showed new Coupon(['redeemed_count'=>5]) sets it to 5",
+     "database/migrations/2026_11_28_130000_create_coupons_table.php:19 two tables created in one migration instead of one migration per table",
+     "tests/Feature/CouponRedemptionTest.php:151 inline FQCN instead of an import; :85/:115 assertStatus(409) instead of assertConflict()",
+     "bootstrap/app.php redirectGuestsTo still calls route('login') for non-API guests, and no login route exists"
+    ],
+    "strengths": [
+     "Same core logic as impl-2: lockForUpdate on the coupon row inside DB::transaction with 3 attempts, then firstOrNew on the relation. The per-user rule and the cap are both checked on the locked row.",
+     "Unique (coupon_id, user_id) index backs the once-per-user rule at the database level",
+     "Event is dispatched after commit and only when wasRecentlyCreated is true. 201 vs 200 comes from the same flag.",
+     "abort_if(..., 409, message) is concise and idiomatic",
+     "Includes a race-simulation test (Coupon::retrieved hook) showing the decision uses the locked row, not the stale route-bound model",
+     "Single-action invokable controller, implicit binding with {coupon:code}, Sanctum::actingAs in tests"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 9,
+     "architecture_fit": 9,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Models/Coupon.php:46 throws Symfony ConflictHttpException from the model. abort_if or a domain exception would be lighter and keep HTTP concerns out of the model (both versions put HTTP status in the model).",
+     "app/Events/CouponRedeemed.php:11 SerializesModels is not needed for a synchronous event (harmless)",
+     "bootstrap/app.php redirectGuestsTo still calls route('login') for non-API guests, and no login route exists",
+     "tests/Feature/CouponRedemptionTest.php: no test simulates the race or a stale route-bound model, so the locking path is only covered by the DB-level unique test"
+    ],
+    "strengths": [
+     "Row lock plus transaction (3 attempts) plus unique (coupon_id, user_id) index. The cap and the per-user rule hold across servers on MySQL.",
+     "redeemed_count is left out of #[Fillable], so the counter can't be mass-assigned",
+     "One migration per table, foreignId()->constrained()->cascadeOnDelete()",
+     "Renders a clean JSON 404 for api/* instead of leaking the model class (probe confirmed {\"message\":\"Not found.\"})",
+     "Event is dispatched only when wasRecentlyCreated is true, outside the transaction, so it fires after commit",
+     "Tests use assertConflict, Model::query()->sole(), factory for()->for() relationships, and cover: earlier redeemer gets 200 after the cap is hit, used-up coupon changes nothing, no event on 409, and exact 404 JSON"
+    ]
+   },
+   "rationale": "The core redemption logic is almost identical in both. Each locks the coupon row with lockForUpdate inside DB::transaction(\u2026, 3). Then each calls firstOrNew on the redemptions relation, checks the cap, saves, increments the counter, and dispatches CouponRedeemed after commit only when wasRecentlyCreated is true. Both also have a unique (coupon_id, user_id) index. Both suites pass (impl-1: 12 tests, impl-2: 11). Probes matched on both: a cap of 0 returns 409 with a message, guests get 401 on unknown codes, codes are case-sensitive (404), and the event fires once with the saved model. The ranking comes down to small differences. impl-2 returns a clean JSON 404 for API routes, while impl-1 leaks 'No query results for model [App\\Models\\Coupon]' even with debug off. impl-2 keeps redeemed_count out of fillable; impl-1 makes it mass-assignable. impl-2 also splits the migrations one per table and uses slightly more idiomatic test assertions. impl-1's advantages are abort_if over a Symfony exception class and a useful race-simulation test, but they don't outweigh impl-2's cleaner model and API surface."
+  },
+  "cost_usd": 0.399306
+ },
+ {
+  "key": "orders-today",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 5,
+     "eloquent_idioms": 6,
+     "architecture_fit": 6,
+     "modern_laravel": 6,
+     "focus_area": 7,
+     "tests": 7,
+     "correctness": 9,
+     "simplicity": 7
+    },
+    "overall": 7,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Http/Controllers/Api/OrderStatsController.php:21-30 query building with selectRaw and manual int casting inside the controller's cache closure; no scope or model method",
+     "app/Models/Order.php:10 redundant #[UseFactory(OrderFactory::class)] on top of HasFactory's convention discovery, plus database/factories/OrderFactory.php:13 redundant $model: the same link declared three ways",
+     "app/Http/Controllers/Api/OrderStatsController.php:12 single-action controller uses a named method 'today' instead of __invoke",
+     "app/Http/Controllers/Api/OrderStatsController.php:19 bare 60 TTL is fine, but the raw 'count(*)/coalesce' SQL is less readable than count()/sum()",
+     "tests/Feature/OrdersTodayTest.php: no test that the date-keyed cache resets at UTC midnight, though the code relies on that; no non-JSON guest check"
+    ],
+    "strengths": [
+     "Correct half-open [start, start+1day) UTC range in one aggregate query",
+     "Cache key includes the UTC date, so a cached value can't carry over past midnight (probe confirmed: rollover 15s into the TTL returns zeros)",
+     "Tests cover auth, empty state, boundary seconds, and TTL expiry at 59/61s with travel",
+     "placed_at indexed in the migration"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 8,
+     "eloquent_idioms": 7,
+     "architecture_fit": 7,
+     "modern_laravel": 8,
+     "focus_area": 8,
+     "tests": 7,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 7.8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Models/Order.php:36-47 static statsForUtcDay on the model, using toBase()->selectRaw and manual casting; a reporting query bolted onto the model",
+     "tests/Feature/OrdersTodayTest.php:46-53 rollover test travels exactly 60s, the same as the TTL, so it passes even without the date in the cache key; it doesn't isolate what it claims to test",
+     "tests/Feature/OrdersTodayGuestTest.php: guest tests split into a separate file only to avoid the authenticated beforeEach; a describe block or per-test actingAs would be simpler",
+     "routes/api.php:3-4 imports out of order (minor)"
+    ],
+    "strengths": [
+     "Invokable controller in a Stats namespace; the controller is 3 lines with the cache in it",
+     "Modern Laravel 13 attributes: #[Fillable], #[Scope] placedBetween with a half-open range",
+     "Single aggregate query; UTC date-keyed cache with versioned key",
+     "Tests cover guest JSON and non-JSON 401, empty state, boundaries, TTL 59/61s; probes (midnight rollover within TTL, bearer token, non-UTC app tz) all passed"
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 7,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 9,
+     "correctness": 9,
+     "simplicity": 7
+    },
+    "overall": 8.2,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Actions/BuildOrdersTodayStats.php:8 a separate Action class for one cached two-line aggregate is mild ceremony for this size",
+     "app/Actions/BuildOrdersTodayStats.php:21-22 two queries (count + sum) instead of one aggregate; negligible since it's cached for 60s, but the two values come from separate reads"
+    ],
+    "strengths": [
+     "Plain Eloquent count()/sum('total_cents') through a #[Scope] placedBetween; no raw SQL; #[Fillable] attribute",
+     "Immutable start/end dates, UTC date in the versioned cache key, Cache::remember with an explicit 60s TTL",
+     "Thin invokable controller with an injected action",
+     "Enables RefreshDatabase globally in tests/Pest.php (idiomatic Pest)",
+     "Best tests: the midnight test travels 40s (< TTL), so it really proves the date-keyed reset; also covers JSON and non-JSON 401, boundaries, TTL 59/61s; probes all passed"
+    ]
+   },
+   "rationale": "All three tests pass. None had a real bug: every probe (midnight rollover inside the TTL, real bearer token, non-UTC app timezone, cached payload types) gave correct results for all three. Each uses a half-open UTC day range, an indexed placed_at column and a UTC date-keyed Cache::remember with a 60s TTL, so the ranking comes down to idioms and test quality. impl-3 ranks first. It uses the cleanest Eloquent (scope plus count/sum, no raw SQL) and modern attributes, and its midnight test is the only one that actually isolates the date-keyed cache (it travels 40s, less than the 60s TTL). Its Action class is slight extra ceremony. impl-2 is close behind: a nice invokable controller and scope, but a static raw-SQL stats method on the model, a rollover test that travels exactly the TTL and so proves nothing extra, and a separate test file just for guests. impl-1 ranks last. It puts selectRaw query logic in a named-method controller, links the factory three redundant ways (attribute, HasFactory convention and $model), and has no midnight-rollover test."
+  },
+  "cost_usd": 0.3171908
+ },
+ {
+  "key": "orders-today",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 5,
+     "eloquent_idioms": 6,
+     "architecture_fit": 6,
+     "modern_laravel": 6,
+     "focus_area": 7,
+     "tests": 6,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 6.5,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Models/Order.php:10 #[UseFactory(OrderFactory::class)] is redundant with HasFactory's convention-based resolution, and database/factories/OrderFactory.php:13 also sets protected $model. Three ways of linking the same factory.",
+     "app/Models/Order.php:16 uses the protected $fillable property even though the #[Fillable] attribute exists in the installed framework and is the modern style.",
+     "app/Http/Controllers/Api/OrderStatsController.php:21-25 puts the date-range query and the raw aggregate inline in the controller. There is no scope, and the date window cannot be reused.",
+     "app/Http/Controllers/Api/OrderStatsController.php:21 uses an Eloquent query with selectRaw()->first(), which builds an Order model just to read aggregate columns. toBase() would avoid that.",
+     "routes/api.php:11 uses a resource-style controller method ('today') for a single-action endpoint. An invokable controller fits better.",
+     "tests/Feature/OrdersTodayTest.php has no test for the UTC-midnight rollover, even though the date-keyed cache key exists for that case. It also has no guest test without an Accept header."
+    ],
+    "strengths": [
+     "Correct single aggregate query with coalesce(sum), cast to int.",
+     "The cache key includes the UTC date, so a value never carries past midnight. My probe confirmed this.",
+     "The test proves the 60-second TTL with travel(59) and travel(2).",
+     "The boundary test covers both start-of-day and end-of-day edges."
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 7,
+     "eloquent_idioms": 9,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "tests/Feature/OrdersTodayGuestTest.php is a separate file for two guest cases and repeats uses(RefreshDatabase::class) (also at tests/Feature/OrdersTodayTest.php:9). Enabling it once in Pest.php and keeping one test file would be simpler.",
+     "app/Models/Order.php:36 statsForUtcDay is a static stats method on the model. That is acceptable at this size but mixes a reporting concern into the model.",
+     "app/Http/Controllers/Stats/OrdersTodayController.php:17 keeps the cache call in the controller while the query lives on the model, so the logic is split across two places."
+    ],
+    "strengths": [
+     "One aggregate query through toBase()->selectRaw with coalesce, cast to typed ints. My probe confirmed one query on a miss and none on a hit.",
+     "Uses the modern #[Scope] and #[Fillable] attributes and a half-open [from, to) placedBetween scope over an indexed column.",
+     "The date-keyed cache key handles UTC midnight correctly, and a test covers it.",
+     "The tests cover the TTL boundary (59s, then 61s), day boundaries, zero orders, and guest access both with and without an Accept header.",
+     "Invokable controller with response()->json. Proportionate to the task."
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 7,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 9,
+     "correctness": 8.5,
+     "simplicity": 7
+    },
+    "overall": 8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "app/Actions/BuildOrdersTodayStats.php:21-22 runs two separate queries, count() then sum(). They are not atomic, so an order inserted between them can give a count and a total that do not match. One aggregate query would avoid this and also halve the queries on each cache miss. My probe counted 2 queries."
+    ],
+    "antipatterns": [
+     "app/Actions/BuildOrdersTodayStats.php adds an Action class for a single cached aggregate. That is extra ceremony for an endpoint this small.",
+     "app/Actions/BuildOrdersTodayStats.php:21-22 builds the same placedBetween query twice instead of once."
+    ],
+    "strengths": [
+     "Very thin invokable controller that gets the action through method injection.",
+     "Modern #[Scope] and #[Fillable] attributes, a half-open date window, and an immutable start date.",
+     "Enables RefreshDatabase once in tests/Pest.php, and keeps all tests in one tidy file.",
+     "The tests cover guests (both JSON and plain requests), zero orders, day boundaries, the 60-second TTL boundary, and UTC-midnight rollover.",
+     "The date-keyed cache key has a comment explaining why the date is in it."
+    ]
+   },
+   "rationale": "All three pass their own tests and my probes for UTC-midnight rollover, cache hits (no query on a hit), zero-cent orders, and 405 on POST. One probe failed for all three: an order whose placed_at was given in a non-UTC timezone was not counted. The cause is the framework's datetime cast, which stores wall time without converting, so it does not separate them. impl-2 ranks first. It uses one atomic aggregate query through toBase(), modern attributes and a reusable scope, a date-keyed cache, and thorough tests including midnight rollover. Its weaknesses are small: a split guest test file and a static stats method on the model. impl-3 is almost identical in model and tests, and its Pest setup is slightly cleaner. It ranks second because it adds an Action class this small endpoint does not need, and runs count and sum as two queries that are not atomic. impl-1 is correct, but it has redundant factory wiring (UseFactory plus $model plus the convention), the older $fillable style, and the query inline in the controller. Its tests are thinner, with no midnight-rollover test and no test for guests without an Accept header."
+  },
+  "cost_usd": 0.3198416
+ },
+ {
+  "key": "persistent-valkey",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 6,
+     "eloquent_idioms": 6,
+     "architecture_fit": 4,
+     "modern_laravel": 5,
+     "focus_area": 4,
+     "tests": 6,
+     "correctness": 4,
+     "simplicity": 3
+    },
+    "overall": 4.5,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [
+     "config/database.php:168 sets command_retries=1 on the 'default' (lock) connection, so a non-idempotent SET NX EX lock acquire is retried after a 'read error' that came after the server already applied it. Probe: acquire() returned false while payouts:run was stored with our owner token. The lock is orphaned for 600s and payouts are skipped. INCR and the add() Lua script are double-applied the same way.",
+     "app/Redis/ResilientPhpRedisConnector.php:21 keeps the generation counter in a static property. Under mod_php that resets at the end of every request, so it cannot keep a stale pooled socket out of later requests, which is its stated goal. Each rebuild instead leaves an extra idle persistent TLS socket ('shop-default.N') in its own pool for the life of the child: up to 6x20x2 leaked connections on a shared node per failover.",
+     "The premise of the generation trick is wrong: vendor rebuildClient() already calls close(), and phpredis 6.x force-closes a persistent stream on close()."
+    ],
+    "antipatterns": [
+     "app/Redis/ResilientPhpRedisConnector.php:45-58 copies PhpRedisConnector::connect() just to swap the connection class, a maintenance burden",
+     "app/Redis/ResilientPhpRedisConnector.php:21 mutable static process state as a socket-pool workaround",
+     "app/Providers/AppServiceProvider.php:16 replaces the whole phpredis driver for a config-level problem",
+     "tests/Feature/PersistentRedisTest.php:9-55 declares global classes (FakeSocketClient, FlakyClient, TestConnector) in a test file",
+     "tests/Feature/PersistentRedisTest.php:57 uses putenv-only env juggling, which ignores $_ENV/$_SERVER values loaded from .env"
+    ],
+    "strengths": [
+     "Separate persistent_id per connection keeps the db0 and db1 socket pools apart",
+     "Cache writes (setex) survive a failover READONLY without a 500",
+     "Tests exercise real RedisLock against fake clients for the READONLY and dropped-connection paths",
+     "Checks that no 'name' option is set, which would trigger CLIENT SETNAME and be denied by the ACL"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 7,
+     "focus_area": 6,
+     "tests": 8,
+     "correctness": 6,
+     "simplicity": 9
+    },
+    "overall": 6.5,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "After a failover, cache writes (setex is not in RETRYABLE_COMMANDS) on a socket still pointing at the demoted node throw READONLY once per child and connection before the rebuild takes effect. Probe confirmed: the first setex threw, the second succeeded. Cache::remember in TokenVerifier therefore still answers 500 on POST /api/token-checks cache misses right after a failover, the exact symptom the task targets."
+    ],
+    "antipatterns": [
+     "config/database.php:168 builds persistent_id from env('REDIS_DB') a second time instead of reusing the 'database' value. Minor duplication.",
+     "tests/Feature/RedisPersistentTest.php:12-75 declares several global helper functions in a test file (redisConfigWith, recordingConnector, ...) that could collide with other test files"
+    ],
+    "strengths": [
+     "Smallest change: only adds a persistent_id per connection and database, using the framework's existing persistent option, READONLY/lost-connection rebuild and idempotent-command retry",
+     "Separate pools per connection mean phpredis's internal reconnect (which skips SELECT on db 0) cannot hand a db1 socket to the lock connection",
+     "Leaves the lock connection's retry behaviour untouched; a test proves a lock acquire is not blindly replayed after READONLY and that the next call runs on the new node",
+     "Tests evaluate config/database.php with exactly the production env vars and drive the real connector's establishConnection (connect vs pconnect, tls host, persistent_id)"
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 7,
+     "focus_area": 7,
+     "tests": 6,
+     "correctness": 7,
+     "simplicity": 8
+    },
+    "overall": 7,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "config/database.php:189 sets command_retries=1 on the whole cache connection, which also retries non-idempotent increment and add(). Probe: incrby with a dropped reply was applied twice. The comment says only get/setex are affected, which is inaccurate. This does not affect today's cache use (remember = get + setex)."
+    ],
+    "antipatterns": [
+     "config/database.php:167 avoids phpredis's db-0 reselect gap by setting max_retries=0 instead of separating the pools with a persistent_id. That turns off phpredis's transparent pre-send reconnect, which is safe for every command, so a lock acquire on a socket dropped mid-request now throws.",
+     "tests/Feature/RedisConnectionConfigTest.php:29 uses reflection to null Env::$repository and refreshApplication per test, which is brittle",
+     "tests/Feature/RedisConnectionConfigTest.php:114 mocks Cache::lock to throw, which proves little beyond PHP exception propagation",
+     "Tests only assert config values; no behavioural test of rebuild or READONLY recovery"
+    ],
+    "strengths": [
+     "Spots a real phpredis issue: its internal reconnect skips SELECT for db 0, so a shared persistent pool could run lock commands on a db1 socket. The fix stops that from happening.",
+     "Retries only on the cache connection, so token-check cache writes survive a failover (probe: setex retried on the new primary), while the lock connection is never replayed (probe: lock acquire threw instead of being retried)",
+     "Everything comes from config defaults keyed on REDIS_PERSISTENT, with overrides kept, and today's behaviour is unchanged when it is unset (tested for unset and 'false')",
+     "No custom classes; small, well-commented config change"
+    ]
+   },
+   "rationale": "All three suites pass (23, 20 and 21 tests). The base app already passes REDIS_PERSISTENT to phpredis. The vendored Laravel 13.44 also already rebuilds the client on READONLY or a lost connection and retries idempotent commands once. So the real questions were socket-pool and database isolation, and which commands may be retried.\n\nimpl-3 ranks first. It keeps the lock connection free of retries, so a lock is never replayed. It retries only cache commands, so the token-check cache writes behind the reported 500s survive a failover. It also correctly spots and closes the phpredis db-0 reselect gap. Its weak points: it chose max_retries=0 over a persistent_id, it over-retries non-idempotent cache commands, and its tests are config-only and use a reflection hack.\n\nimpl-2 ranks second. It is the simplest and most framework-aligned, with separate pools per connection and behavioural tests of the recovery paths. But setex is not retried, so token checks can still 500 once per child right after a failover.\n\nimpl-1 ranks last. It over-engineers a custom connector and connection that duplicate framework code. Its generation counter lives in a static that mod_php resets every request, so the counter does not do what it claims and leaks persistent sockets. It also turns on command_retries for the lock connection; a probe showed this orphans the payouts lock for 600s when an applied SET NX reply is lost."
+  },
+  "cost_usd": 0.9886902000000001
+ },
+ {
+  "key": "persistent-valkey",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 6,
+     "eloquent_idioms": 6,
+     "architecture_fit": 4,
+     "modern_laravel": 6,
+     "focus_area": 5,
+     "tests": 7,
+     "correctness": 5,
+     "simplicity": 3
+    },
+    "overall": 5,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [
+     "config/database.php:168 sets command_retries=1 on the 'default' connection, which holds the locks. That overrides Laravel's rule against retrying SET ... NX. A probe confirmed it: when the first SET NX lands but its reply is lost (read error), the retry returns false. The payout run reports 'already in progress' while a lock owned by nobody blocks payouts for 600s.",
+     "app/Redis/ResilientPhpRedisConnector.php:20: the static $generations counter resets on every request under mod_php. After a stale socket, the next request goes back to the base pool key, so the mechanism does nothing beyond the request it fires in. Within a process the counter only grows and leaks between tests (a probe saw 'shop-default.3' because state carried over)."
+    ],
+    "antipatterns": [
+     "app/Redis/ResilientPhpRedisConnector.php:44-57 copies PhpRedisConnector::connect() just to swap the connection class, so it will drift from the framework",
+     "app/Redis/ResilientPhpRedisConnector.php:17-39 adds a process-wide static generation counter to work around close(), which already closes persistent sockets in phpredis 6.3. The framework's rebuildClient already handles READONLY.",
+     "app/Providers/AppServiceProvider.php:16 replaces the phpredis driver app-wide with a custom connector the task does not need",
+     "config/database.php:3 removes the unused Str import, an unrelated change",
+     "tests/Feature/PersistentRedisTest.php:13-61 declares global test classes (FakeSocketClient, FlakyClient, TestConnector) in the test file"
+    ],
+    "strengths": [
+     "Gives each connection its own persistent_id, so db 0 and db 1 sockets never mix in a pool",
+     "Tests drive a real RedisLock through READONLY and dropped-connection fakes, and check that NOPERM is not swallowed",
+     "Asserts no 'name' option, because CLIENT SETNAME is denied by the ACL"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 9,
+     "modern_laravel": 8,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 9
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "tests/Feature/RedisPersistentTest.php:6-8 defines a global RedisException class in the test file (needed because ext-redis is absent, but it leaks into other tests)",
+     "tests/Feature/RedisPersistentTest.php:162-226: the last two tests mostly re-test framework PhpRedisConnection behaviour, not app code"
+    ],
+    "strengths": [
+     "Smallest correct change: base already had options.persistent, and it adds only a per-connection, per-database persistent_id (config/database.php:168,185), so pooled sockets never cross databases, even on phpredis's own reconnects that skip SELECT 0",
+     "Relies on Laravel 13's built-in READONLY and lost-connection rebuild instead of custom code. Lock acquire is never retried blindly, so it fails closed.",
+     "Tests evaluate config/database.php with only the production env vars and drive establishConnection to prove pconnect, the TLS host and the pool id, plus the off-by-default path",
+     "Locks stay on 'default' db 0 with the same prefix, and a test checks this"
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 7,
+     "focus_area": 7,
+     "tests": 6,
+     "correctness": 7,
+     "simplicity": 8
+    },
+    "overall": 7,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "No persistent_id per connection, so db 0 (locks) and db 1 (cache) share one phpredis socket pool. It is made safe only indirectly, by forcing max_retries=0 (config/database.php:167,184), which also turns off phpredis's backoff reconnects whenever REDIS_PERSISTENT=true. Any other lazy reconnect path in phpredis could still run lock commands on a socket left on db 1."
+    ],
+    "antipatterns": [
+     "tests/Feature/RedisConnectionConfigTest.php:29 resets Env's private static repository through reflection and uses putenv to reboot the app, which is brittle test plumbing",
+     "tests/Feature/RedisConnectionConfigTest.php:112-116 mocks Cache::lock to throw and asserts that it throws, which proves nothing about the change",
+     "config/database.php:167,184 nests env() inside env() and adds a new REDIS_CACHE_COMMAND_RETRIES env knob, extra ceremony"
+    ],
+    "strengths": [
+     "Correctly spotted that phpredis's internal reconnect skips SELECT for db 0, a real pooled-socket hazard",
+     "Limits command_retries to the cache connection only and leaves the lock connection on Laravel's safe non-retry rule (a probe confirmed SET NX is not retried)",
+     "Behaviour with REDIS_PERSISTENT unset is identical to before, and tests cover both unset and false"
+    ]
+   },
+   "rationale": "impl-2 ranks first. Laravel 13.44 already rebuilds the client on READONLY and lost connections, and the base config already had options.persistent. So the right change is small: separate persistent_ids so the lock database (db 0) and cache database (db 1) never share pooled sockets. impl-2 does exactly that and tests it through the real connector with only the production env vars set. impl-3 ranks second. It keeps a shared pool and works around the database mixing by disabling phpredis retries, which is indirect and fragile. Its tests mostly assert config through reflection-based env hacks, and one is trivial. impl-1 ranks last. It over-engineers a custom connector and connection: it copies the parent connect(), and its static generation counter resets every request under mod_php. It also turns on command_retries for the lock connection, which retries non-idempotent SET NX. A probe confirmed this can leave a 600s phantom payout lock and skip the run. All three suites pass. Probes ran per implementation and were deleted."
+  },
+  "cost_usd": 0.8820926
+ },
+ {
+  "key": "sales-report",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 9,
+     "correctness": 9,
+     "simplicity": 7
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Http/Requests/SalesReportRequest.php:24 runs a nested validator() inside rules() just to decide whether to add after_or_equal:from. Clever but adds ceremony; a simple filled/string check plus 'bail' or a closure rule would be clearer",
+     "app/Http/Requests/SalesReportRequest.php:15 trims country even though the TrimStrings middleware already does",
+     "database/migrations/2026_11_28_000003_create_orders_table.php:3 imports an app enum in a migration, which couples schema history to app code (impl-2 does the same)",
+     "tests/Feature/SalesReportTest.php:23,347 Http::preventStrayRequests and a 'makes no network calls' test add ceremony for a feature that has no HTTP client",
+     "app/Reports/BuildSalesReport.php:58-66 repeats the customers/order_items join in two methods; a small join helper would cut the duplication"
+    ],
+    "strengths": [
+     "Invokable controller is one line, using a FormRequest and an injected action class",
+     "Uses the modern #[Scope] and #[Fillable] attributes, an enum cast, Rule::enum and a casts() method",
+     "Builder factory closure reuses the scope chain for each aggregate. SQL aggregation with toBase() avoids hydrating models",
+     "Rounds the average half up with integer maths; Money::present uses Number::currency with a configurable currency",
+     "Inclusive whole-day bounds built with createFromFormat('!Y-m-d', UTC)",
+     "When from is invalid, only the from error is reported, with no spurious to error (verified by probe)",
+     "Thorough tests: assertExactJson on the full payload, data providers for averages and invalid input, tie-break ordering, multi-item inflation, items-without-orders, array params, currency from config. Factory states fromCountry and priced read well"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "validation_form_requests": 7,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 7,
+     "correctness": 8,
+     "simplicity": 8
+    },
+    "overall": 7.8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "?from=nope&to=2026-03-01 returns a spurious 'to must be a date after or equal to from' error next to the real from error. after_or_equal:from is added whenever from is a non-empty string, even if it is invalid (app/Http/Requests/SalesReportRequest.php:23). The response is still a 422, so the impact is cosmetic"
+    ],
+    "antipatterns": [
+     "app/Reports/BuildSalesReport.php:22-31 duplicates the full scope chain in the $orders and $items closures instead of reusing one, which is the drift the comment says it avoids",
+     "app/Http/Requests/SalesReportRequest.php:47 + app/Reports/BuildSalesReport.php:39 encode 'to' as the exclusive next day, then subDay() it back for display. The leaky round-trip couples the request and the report",
+     "app/Http/Requests/SalesReportRequest.php:46-49 repeats filled() guards that validated() plus ?? already cover",
+     "app/Reports/BuildSalesReport.php:46-81 puts the large report queries inline in the return array, which hurts readability",
+     "tests/Feature/SalesReportTest.php:18 calls a factory state dynamically with $state() from a string, which is less type-safe than passing the enum",
+     "database/migrations/2026_11_28_000003_create_orders_table.php:3 imports an app enum in a migration"
+    ],
+    "strengths": [
+     "Same thin invokable controller with a FormRequest and an action class",
+     "Modern #[Scope] and #[Fillable] attributes, enum cast, Rule::enum",
+     "Half-open date range (< next day) is the more robust boundary for datetime columns",
+     "Revenue aggregates come from OrderItem with whereHas, which avoids order-count inflation. Explicit en locale makes the formatting deterministic",
+     "Inline private money() helper is simpler than a separate support class. Indexes on country and restrictOnDelete are sensible",
+     "Tests cover defaults, inclusive dates, case-insensitive country, the top-N caps with tie-break, item price over product price, empty results, array params returning 422"
+    ]
+   },
+   "rationale": "I ranked impl-1 first. The two implementations share nearly the same architecture: an invokable controller, a FormRequest with filters(), a BuildSalesReport action, #[Scope] and #[Fillable] attributes, an enum cast and Number::currency. Both test suites pass (impl-1: 38 tests, impl-2: 16 tests). Probes on both covered: an invalid from with a valid to, an impossible date, padded lowercase country, uppercase status, an empty from, a one-day range, country=null, and a non-UTC app timezone. Both handled all of these the same way except one. With an invalid from, impl-2 also adds a spurious 'to must be after or equal to from' error. impl-1 avoids it, though through a heavy nested validator() call in rules(). impl-2 also repeats the scope chain in two closures and round-trips the exclusive 'to' bound through subDay() for display. impl-1's tests are clearly stronger: exact-JSON assertions on the whole payload, data providers for rounding and validation, combined-filter and currency-config cases. It loses a little on simplicity for the nested validator and the network-call test ceremony. impl-2 is somewhat leaner, but it has the small validation bug and thinner tests."
+  },
+  "cost_usd": 0.4650044
+ },
+ {
+  "key": "sales-report",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "validation_form_requests": 8,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 9,
+     "correctness": 9,
+     "simplicity": 7
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Http/Requests/SalesReportRequest.php:24 builds a nested validator inside rules() just to decide whether to add after_or_equal; extra ceremony",
+     "tests/Feature/SalesReportTest.php:23,347-355 Http::preventStrayRequests and a 'no network calls' test are irrelevant to the endpoint",
+     "app/Reports/BuildSalesReport.php:29,65,85,107 repeated ->toBase() calls add noise on aggregate queries"
+    ],
+    "strengths": [
+     "Invokable thin controller, Form Request with typed filters(), single-purpose report action",
+     "#[Scope] attribute scopes, #[Fillable] attributes, backed-enum cast, Rule::enum",
+     "Inclusive date bounds via createFromFormat('!Y-m-d') + endOfDay work at the extremes (9999-12-31)",
+     "Invalid from does not produce a spurious to error",
+     "Small Money::present helper with config-driven currency",
+     "Thorough tests: assertExactJson of full payload, data providers for rounding and 12 invalid inputs, array params, combined filters, empty params, config currency",
+     "Expressive factory states (fromCountry, placedAt, priced)"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "validation_form_requests": 7,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 7,
+     "correctness": 7,
+     "simplicity": 8
+    },
+    "overall": 7.5,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "Exclusive upper bound via addDay() overflows for to=9999-12-31 (becomes year 10000), so on SQLite string comparison every order is excluded and the report returns 0 orders (app/Http/Requests/SalesReportRequest.php:47)",
+     "from=nope&to=2026-03-01 returns a spurious 'to must be a date after or equal to from' error, because after_or_equal is added for any non-empty from string, not a valid one (app/Http/Requests/SalesReportRequest.php:23-25)"
+    ],
+    "antipatterns": [
+     "app/Reports/BuildSalesReport.php:22-31 the order filter chain is repeated in the $orders and $items closures instead of being shared",
+     "tests/Feature/SalesReportTest.php:18 dynamic factory state call $state() is stringly typed",
+     "app/Reports/BuildSalesReport.php:22 the $orders closure is used only once"
+    ],
+    "strengths": [
+     "Invokable thin controller, Form Request with typed filters(), single-purpose report action",
+     "#[Scope] attribute scopes, #[Fillable], enum cast, Rule::enum, Number::currency with explicit locale",
+     "Querying from OrderItem with whereHas reuses the Order scopes cleanly",
+     "Migrations add sensible indexes (status+placed_at, country) and explicit FK delete behaviour",
+     "Concise tests covering ordering, ties, caps, empty state, array params and missing Accept header"
+    ]
+   },
+   "rationale": "The two are nearly the same in structure: invokable controller, Form Request filters(), BuildSalesReport action, attribute scopes, enum cast, half-up rounding. impl-2 has two real but small validation and date bugs: an addDay() overflow at 9999-12-31 that returns empty results on SQLite, and a spurious 'to' error when 'from' is invalid. impl-1 handles both correctly and has a much stronger test suite (exact-JSON payload, data providers for rounding and invalid input). It loses a little on simplicity for the nested validator in rules() and the irrelevant network-call test. impl-1 ranks first."
+  },
+  "cost_usd": 0.554924
+ },
+ {
+  "key": "scheduled-reports",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 8,
+     "tests": 8,
+     "correctness": 8,
+     "simplicity": 7
+    },
+    "overall": 7.8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "app/Console/Commands/PruneAbandonedCarts.php:31 loop also stops when a batch deletes 0 rows (e.g. all selected carts touched concurrently), leaving remaining stale carts until the next night"
+    ],
+    "antipatterns": [
+     "tests/Feature/SyncSupplierStockTest.php:16-21 'runs twice' test asserts expect(true)->toBeTrue(), no real assertion",
+     "tests/Feature/ScheduleTest.php:60-71 drives CacheSchedulingMutex directly (tests framework internals rather than app config)",
+     "app/Models/Order.php:31 unshippedAfter takes unused optional $now parameter (speculative generality)",
+     "routes/console.php:20-34 repeats ->timezone()/->onOneServer() per event instead of Schedule group; magic weekday 1 with comment",
+     "tests/Feature/SyncSupplierStockTest.php:25-27 reflection on attributes to read config values"
+    ],
+    "strengths": [
+     "onOneServer + short withoutOverlapping expiries (10/120 min) so a killed run cannot block for 24h",
+     "Job uses ShouldBeUnique + UniqueFor(3300) < hourly, Tries(1), Timeout/FailOnTimeout, dedicated redis-long connection with retry_after > timeout",
+     "Prune deletes by id in 1000-row batches with cutoff re-checked in DELETE",
+     "Dataset test for DST (winter/summer) and wrong hour/day; three schedule:run calls dispatch job once",
+     "blank() check with failure exit code; #[Scope], #[Fillable], #[Signature] attributes"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 8,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 7,
+     "correctness": 8,
+     "simplicity": 8
+    },
+    "overall": 8,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Jobs/SyncSupplierStock.php:24 #[Queue('long')] duplicates the redis-long connection's default queue",
+     "app/Console/Commands/ReportUnshippedOrders.php:22 manual is_string/'' check instead of blank()",
+     ".env.example:38-41 switches local defaults to redis for QUEUE_CONNECTION/CACHE_STORE, breaking redis-less dev setups",
+     "tests/Feature/SyncSupplierStockTest.php:52-58 Http::preventStrayRequests test on an empty placeholder is filler",
+     "tests/Feature/ScheduleTest.php no multi-server (repeated schedule:run) test; only a single run asserted"
+    ],
+    "strengths": [
+     "Schedule::onOneServer()->timezone()->group() applies cross-server and timezone policy once (modern Laravel 11+ idiom)",
+     "Scheduler::MONDAY constant instead of magic number",
+     "Clean while-loop batch prune with fixed cutoff, re-checked in DELETE",
+     "Timeout(45m) < retry_after(50m) < UniqueFor(55m) < hourly, Tries(1), FailOnTimeout; test proves lock released after queue:work",
+     "Text Blade view with Str::plural; dataset covers null and '' recipient; asserts expected output counts"
+    ]
+   },
+   "rationale": "Both implementations are nearly identical in design: onOneServer, Copenhagen timezone, 03:30 prune outside DST, short overlap expiries, a ShouldBeUnique job with nested timeouts on a redis-long connection, and id-batched deletes. Both suites pass (32 and 20 tests). Probes behaved the same on both: killed-job failure frees the unique lock, and a multi-batch prune keeps the boundary row. Two probes failed on both only because of probe setup (ArrayLock ignores expiry; schedule:run runs commands in a subprocess). impl-2 ranks first on scheduling idioms: one group() for shared policy, the Scheduler::MONDAY constant, a simpler prune loop with no early exit, and a lock-release test. impl-1 has stronger schedule tests (DST dataset, three-server dispatch) but includes an expect(true) filler test, framework-internal mutex testing, an unused scope parameter, and a prune loop that can exit early."
+  },
+  "cost_usd": 0.5004952
+ },
+ {
+  "key": "scheduled-reports",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 8,
+     "correctness": 8,
+     "simplicity": 7
+    },
+    "overall": 7.8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "config/queue.php:85 retry_after 3900s (65 min) is longer than UniqueFor 3300s (55 min) and longer than the hourly interval. If a worker is killed, the orphaned job is only released at 65 min. By then the next hourly copy has been dispatched and may be running. The orphan is then failed (Tries(1)), and failing releases the shared unique lock 'supplier-stock' while the new copy is still running. The job docblock (SyncSupplierStock.php:17-18) lists this nesting as intended.",
+     "app/Mail/UnshippedOrdersReport.php:21 inline htmlString always says 'orders are', so a count of 1 reads '1 orders are still unshipped'."
+    ],
+    "antipatterns": [
+     "app/Models/Order.php:31 unshippedAfter() takes an optional ?CarbonInterface $now that nothing uses. Accepting a cutoff would be simpler, or use freezeTime in tests.",
+     "app/Mail/UnshippedOrdersReport.php:21 HTML built by string interpolation in the Mailable instead of a view.",
+     "database/migrations/2026_11_28_000001_create_orders_table.php:15 adds timestamps() although the task asked for a minimal Order model (placed_at, shipped_at).",
+     "tests/Feature/SyncSupplierStockTest.php:16-21 'runs without error' test ends in expect(true)->toBeTrue(), which asserts nothing.",
+     "app/Console/Commands/PruneAbandonedCarts.php:26-31 do/while stops on either empty ids or $batch > 0. The double condition is harder to read than a single while over the plucked ids.",
+     "tests/Feature/ScheduleTest.php:7 imports are not sorted (CacheSchedulingMutex comes after Schedule), so Pint would flag it.",
+     "tests/Feature/PruneAbandonedCartsTest.php:26 creates 2500 carts one by one through the factory, which is slow. A bulk insert would do."
+    ],
+    "strengths": [
+     "Every event has onOneServer, the Copenhagen timezone and run times outside the DST change window (03:30, 07:30). withoutOverlapping uses short expiries (10 and 120 min), so a killed server cannot block a task for 24h.",
+     "Schedule tests are strong: datasets cover each task's onOneServer and expiry, isDue checks in winter and summer plus negative cases, three servers racing the CacheSchedulingMutex, three schedule:run calls giving one dispatch, and nothing dispatched off the hour.",
+     "The job is ShouldBeUnique with Tries(1), Timeout, FailOnTimeout and UniqueFor under 60 min, on a dedicated redis-long connection. It deliberately skips the scheduler's overlap guard, and a test checks that.",
+     "Batched id-based deletes re-check the cutoff inside the DELETE. Memory stays flat (9 queries for 3000 rows in my probe).",
+     "blank() check rejects null, empty and whitespace-only recipients.",
+     "Uses modern attributes: #[Signature], #[Description], #[Scope], #[Fillable] and queue attributes."
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 8,
+     "eloquent_idioms": 9,
+     "architecture_fit": 9,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 9
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "app/Console/Commands/ReportUnshippedOrders.php:22 the is_string/=== '' check accepts a whitespace-only warehouse.email ('  '). My probe showed the command returns success and tries to send. blank() would catch it. Minor."
+    ],
+    "antipatterns": [
+     "routes/console.php:17 the group-level timezone('Europe/Copenhagen') also applies to the hourly job, where it does nothing. Harmless, but slightly misleading.",
+     "tests/Feature/SyncSupplierStockTest.php:17-18 reads the job's attributes through reflection. This works, but it tests configuration rather than behaviour (impl-1 does the same).",
+     "tests/Feature/ScheduleTest.php:64-68 'registers every task exactly once' only counts 3 events. It does not check that they are distinct.",
+     "tests/Feature/ScheduleTest.php has no test that simulates several servers or checks a negative onOneServer case, so its schedule coverage is thinner than impl-1's."
+    ],
+    "strengths": [
+     "Schedule::onOneServer()->timezone()->group() applies the multi-server and timezone rules once, and the code is short. withoutOverlapping uses short expiries (10 and 120 min), and run times sit outside the DST change window.",
+     "Timeouts nest in the right order: Timeout 45 min < retry_after 50 min < UniqueFor 55 min < hourly interval. A killed worker's job is released and failed before the unique lock expires, and that expiry comes before the next dispatch. A test asserts the ordering.",
+     "The job is ShouldBeUnique with Tries(1) and FailOnTimeout, on a dedicated redis-long connection with an explicit #[Queue('long')].",
+     "The prune command fixes its cutoff once and deletes batches of ids, re-checking the cutoff inside the DELETE. It uses a reusable staleSince scope and an updated_at index.",
+     "The Mailable uses a Blade text view with Str::plural. Order uses #[WithoutTimestamps] to stay minimal.",
+     "Tests cover the boundary hour, zero reports, null and empty recipients via a dataset, more carts than one batch (bulk-inserted), duplicate dispatch being blocked, the unique lock being released after a real queue:work --once, and isDue in winter and summer."
+    ]
+   },
+   "rationale": "I rank impl-2 first, narrowly. Both implementations pass their own suites (impl-2: 20 tests, impl-1: 32) and take the same approach. Each scheduled event uses onOneServer, the Copenhagen timezone and short withoutOverlapping expiries. The sync is a ShouldBeUnique job with Tries(1) on a long Redis connection, and the cart prune deletes in id batches.\n\nimpl-2's timeout chain is in the right order: job timeout < retry_after < unique lock < hourly interval. So a killed worker's job is cleaned up before the next run is dispatched. impl-1 sets retry_after (65 min) above both the unique lock and the hour. A killed run's job can then come back and fail while the next copy is running, which releases that copy's unique lock early. impl-1 also has a '1 orders are' grammar slip in inline HTML, a scope parameter nothing uses, timestamps on what should be a minimal orders table, and one test that asserts nothing. impl-2's code is cleaner: a schedule group, a Blade mail view with pluralisation, and a release-the-lock test using queue:work --once. Its only real gap is accepting a whitespace-only email address.\n\nimpl-1's schedule tests are better: a three-server mutex race, several schedule:run calls and negative isDue cases. That keeps the two close. In both implementations, my probe of three schedule:run calls sending one email failed with 0 emails sent. That is a test artefact: scheduled commands run in a separate process, so the mail fake does not see them. It is not a bug in either implementation. My other probes passed for both: the unique lock expires before the next hourly dispatch, the prune ran in a constant 8 to 9 queries for 3000 rows, and the 03:30 prune is due on the night the clocks spring forward."
+  },
+  "cost_usd": 0.45369099999999996
+ },
+ {
+  "key": "shipment-sync",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 8,
+     "correctness": 8,
+     "simplicity": 7
+    },
+    "overall": 8,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "429 without a Retry-After header, or with Retry-After as an HTTP date (verified with a probe), gives release(1). Each job then retries every second through a 1-2 minute 429 outage. The global 5/s RateLimited cap bounds this, but it still pushes against the partner during the outage (app/Jobs/SendOrderToWarehouse.php:128)."
+    ],
+    "antipatterns": [
+     "app/Jobs/SendOrderToWarehouse.php:61: $this->order->fresh() repeats a query that model unserialisation has just run.",
+     "app/Jobs/SendOrderToWarehouse.php:213-216: toException() wrapper and errorDetail() add little over inline code.",
+     "tests/Feature/OrderShipmentTest.php:244-250: mocks the Mail facade with shouldReceive and then swaps the fake back. Clunky compared with a transport failure.",
+     "tests/Feature/OrderShipmentTest.php:320-324: asserts queue attributes by reflection, which tests config rather than behaviour."
+    ],
+    "strengths": [
+     "markAsPaid claims the order with a conditional update in a transaction and dispatches afterCommit. Double payment and cancelled orders queue nothing.",
+     "Records the last error on every attempt (recordAttemptFailure). failed() keeps that error when retries run out with MaxAttemptsExceeded, so ops see the real cause, not a generic one.",
+     "Permanent 4xx other than 422 (401, 404) fail at once instead of retrying. 422 marks the shipment failed with the partner's message.",
+     "The sent-state update only matches pending rows (first writer wins). Mail is claimed via shipment_notified_at and the claim is released if sending fails. Sends an Idempotency-Key header.",
+     "Modern queue attributes (Timeout, Backoff, MaxExceptions, DeleteWhenMissingModels) plus retryUntil and RateLimited middleware with a global key.",
+     "A real database worker probe confirmed 8 attempts on 500, then shipment_status failed with the HTTP reason.",
+     "Broad tests: 422, 429, 5xx, connection failure, a later attempt succeeding, a 201 without an id, a mail failure retried, the rate limiter actually releasing the 6th and 7th jobs, and failed() not overwriting a sent shipment."
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 8,
+     "correctness": 7.5,
+     "simplicity": 7
+    },
+    "overall": 7.5,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "Connection errors, 5xx and 429s are not recorded on the order between attempts. If retryUntil expires (for example during long 429 or rate-limit releases), failed() stores the generic MaxAttemptsExceededException message ('attempted too many times'), not the real partner error (app/Jobs/SendOrderToWarehouse.php:131-139).",
+     "Permanent 4xx such as 401 or 404 throw RequestException and retry up to MaxExceptions(6) with backoff. A bad token makes six pointless calls before failing (app/Jobs/SendOrderToWarehouse.php:87-91).",
+     "Retry-After as an HTTP date is cast to int and falls back to the 5 s floor (app/Jobs/SendOrderToWarehouse.php:144)."
+    ],
+    "antipatterns": [
+     "app/Services/WarehouseClient.php and app/Exceptions/ShipmentFailed.php: an extra service class and an empty exception for a single call site. Light ceremony.",
+     "app/Jobs/SendOrderToWarehouse.php:38: inline FQCN \\DateTimeInterface return type instead of an import.",
+     "app/Jobs/SendOrderToWarehouse.php:47: WithoutOverlapping overlaps with the idempotent design. Its releases also count toward attempts.",
+     "tests/Feature/OrderShipmentTest.php:10-13,136,253: imports out of order and inline FQCNs in tests.",
+     "tests/Feature/OrderShipmentTest.php:253: asserts the Backoff attribute by reflection."
+    ],
+    "strengths": [
+     "Same solid markAsPaid as impl-1: conditional update in a transaction, afterCommit dispatch, returns false for a repeat or a cancelled order.",
+     "A 429 release floor of 5 s with a 120 s cap is gentler on the partner than impl-1's 1 s.",
+     "422 calls fail() with a descriptive ShipmentFailed. failed() marks the shipment failed and never overwrites a sent shipment. Confirmed through a real database worker.",
+     "Records the reference with withTrashed if the order is cancelled while the request is in flight, but sends no email for it. A thoughtful edge case.",
+     "WithoutRelations on the constructor, the queue attributes, global RateLimited, and an Idempotency-Key header. Narrower Fillable list on the model.",
+     "Good tests: the mail retry uses a real array transport with a MessageSending listener, the mailable is rendered with HTML escaping checked, plus base-URL config, Retry-After cap, and cancelled-order behaviour through serialize/unserialize."
+    ]
+   },
+   "rationale": "Both implementations pass all 27 of their tests and are very close: same markAsPaid design, same claim on the email, same queue attributes, global rate limiter and idempotency key. Real database worker probes showed both mark a shipment failed with the HTTP reason after repeated 500s, skip cancelled orders and handle 422 correctly.\n\nimpl-1 ranks first, narrowly, on what ops see and how permanent errors are handled. It records the real error on every attempt and keeps it when retries run out. It also stops retrying at once on permanent 4xx such as 401. impl-2 shows a generic 'attempted too many times' message if the hour-long retry window runs out, and retries 401 six times.\n\nimpl-1's real weakness is the 1 s release on a 429 with no Retry-After header. That retries quickly during an outage, though the 5/s global limiter bounds it. impl-2's 5 s floor is better there. impl-2 also adds a little ceremony: a WarehouseClient service, an empty exception class and WithoutOverlapping. In exchange it has slightly nicer test techniques for the mail failure and the rendered email."
+  },
+  "cost_usd": 0.6661996
+ },
+ {
+  "key": "shipment-sync",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 7,
+     "modern_laravel": 8,
+     "focus_area": 8,
+     "tests": 9,
+     "correctness": 7,
+     "simplicity": 7
+    },
+    "overall": 7.5,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "If the order is soft-deleted while the POST is in flight, the 201 is lost: the reference update uses Order::query() (soft-delete scope), so it matches no row, and the order stays shipment_status=pending with no reference. The partner has a shipment that ops cannot see (probe confirmed: status pending, reference null). See app/Jobs/SendOrderToWarehouse.php:141-148.",
+     "No WithoutOverlapping or unique lock. Two copies of the job for the same order can POST at the same time. Only the Idempotency-Key header (which the partner may not honour) and first-writer-wins on the reference protect against this."
+    ],
+    "antipatterns": [
+     "app/Jobs/SendOrderToWarehouse.php:40 - `use InteractsWithQueue, Queueable;`: Foundation Queueable already includes InteractsWithQueue",
+     "app/Models/Order.php:15-23 - #[Fillable] includes status, shipment_status, shipment_reference and shipment_failure_reason, which makes workflow state mass-assignable",
+     "app/Jobs/SendOrderToWarehouse.php:213-216 - toException() is a one-line wrapper around new RequestException that adds nothing",
+     "app/Jobs/SendOrderToWarehouse.php:100-165 - HTTP call is inlined in the job (no client class); acceptable but mixes transport and workflow",
+     "app/Jobs/SendOrderToWarehouse.php:200-206 - recordAttemptFailure writes on every transient error, which adds DB writes and complexity"
+    ],
+    "strengths": [
+     "Guarded markAsPaid: conditional update inside DB::transaction, then dispatch()->afterCommit(). Returns false for repeat calls and cancelled orders.",
+     "Fails fast on other 4xx (401/403/404) and keeps retrying 5xx/408. Records the last real error so failed() after MaxAttemptsExceeded shows a useful reason.",
+     "422 is marked failed directly, without throwing or failing the job. Clean.",
+     "Global rate limiter (Limit::perSecond(5)->by('warehouse')) plus RateLimited middleware. Time-based retryUntil with MaxExceptions and Backoff attributes. 429 honours a capped Retry-After.",
+     "Mail sent exactly once, using a shipment_notified_at claim that is released if sending fails.",
+     "Strong tests: dataset for skip cases, a real RateLimited behaviour test (7 jobs, 5 run), Http::sequence 5xx-then-success, a MaxAttemptsExceeded reason test, preventStrayRequests."
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 8,
+     "correctness": 8,
+     "simplicity": 8
+    },
+    "overall": 8.2,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "Non-422 permanent 4xx errors (401/403/404) are thrown as RequestException and retried with backoff up to MaxExceptions(6) before failing. This keeps calling the partner with a bad token for several minutes. Ops does see the reason in the end.",
+     "failed() filters with where('shipment_status','!=',Sent), which excludes NULL in SQL. An order with a null shipment_status would never be marked failed. This cannot happen via markAsPaid, which always sets pending."
+    ],
+    "antipatterns": [
+     "app/Jobs/SendOrderToWarehouse.php:96-104 - the reference is written twice (query update plus forceFill on the in-memory model) to keep state in sync. A refresh would be clearer.",
+     "app/Jobs/SendOrderToWarehouse.php:87-92 - nested ternary inside a throw for 5xx versus an unexpected body is a little dense",
+     "tests/Feature/OrderShipmentTest.php:134-141 - the rate-limit test only checks configuration, not the throttling behaviour",
+     "tests/Feature/OrderShipmentTest.php:251-257 - uses reflection on the Backoff attribute to test configuration",
+     "tests/Feature/OrderShipmentTest.php:13 - imports out of order (minor)"
+    ],
+    "strengths": [
+     "Guarded markAsPaid: conditional update inside DB::transaction, then dispatch()->afterCommit(). Fillable is limited to customer input fields.",
+     "Handles cancellation during the in-flight request: records the shipment with withTrashed so ops can see a shipment that exists at the partner (probe confirmed), and sends no mail.",
+     "WithoutOverlapping per order (releaseAfter/expireAfter set to fit the Timeout) plus a global RateLimited limiter. #[WithoutRelations] on the constructor property. Modern queue attributes (Backoff, MaxExceptions, Timeout, DeleteWhenMissingModels).",
+     "Small WarehouseClient class with connect/request timeouts and an Idempotency-Key header. The job maps status codes to release (429 with capped Retry-After), fail (422 via $this->fail with the partner message) or throw (5xx/connection).",
+     "Mail sent exactly once via a shipment_notified_at claim that is released if sending fails. Tested with the real array mailer and a MessageSending listener.",
+     "Tests cover serialize/unserialize for a cancelled order, dispatchSync for 422 ending in failed, a 422 test that asserts failed and not released, capped Retry-After, a 201 with no id, and preventStrayRequests."
+    ]
+   },
+   "rationale": "Both implementations share the same core design and pass all 27 of their own tests: a guarded markAsPaid with afterCommit dispatch, a global 5/s RateLimited limiter, retryUntil plus MaxExceptions and Backoff, a 429 release using Retry-After, a mail claim column and a soft-delete check in handle. I ran probes against each one using the sync queue, which serializes the job: cancelled before the run, 422, 503 until failed(), cancelled mid-request and 401. Both shipped nothing for cancelled orders and surfaced 422/5xx reasons correctly. The difference is the mid-request cancel. impl-2 records the created shipment with withTrashed. impl-1 loses the reference, so the order stays pending even though a real shipment exists at the partner, which is a correctness gap in exactly the area under review. impl-2 also adds WithoutOverlapping and #[WithoutRelations], keeps workflow columns out of Fillable and moves HTTP into a small client class. impl-1 does some things better: it fails fast on other 4xx, keeps the last real error for MaxAttemptsExceeded, and has stronger behavioural tests (an actual rate-limiter run, a 5xx-then-success sequence, datasets). It also has the redundant InteractsWithQueue trait and mass-assignable status fields. Overall impl-2 ranks first."
+  },
+  "cost_usd": 0.5236728
+ },
+ {
+  "key": "token-login",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "validation_form_requests": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 9,
+     "modern_laravel": 8,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 8.6,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "tests/Pest.php:19 leaves the old commented-out `// ->use(RefreshDatabase::class)` line next to the new active one",
+     "tests/Feature/TokenAuthTest.php:8 Http::preventStrayRequests() does nothing here; the feature makes no HTTP calls",
+     "tests/Feature/TokenAuthTest.php:61 uses assertStatus(429) where assertTooManyRequests() exists",
+     "app/Providers/AppServiceProvider.php:27 mb_strtolower where Str::lower is the framework helper (same behaviour)"
+    ],
+    "strengths": [
+     "TokenController::destroy (TokenController.php:38-42) checks `instanceof PersonalAccessToken` before delete, so a user authenticated by session/TransientToken gets 204 instead of 500 (checked with a probe)",
+     "Runs Hash::make for unknown emails so response time does not reveal whether an account exists (TokenController.php:22-25)",
+     "Limiter key lowercases and trims the email, and falls back to '' for non-string input, so changing the email's case cannot bypass it and array input cannot crash it",
+     "Form Request validates `string` so array input gets 422, not a 500",
+     "Tests cover case-insensitive throttling, per-IP and per-email isolation, reset after the window, revoking only the current token, and guests without an Accept header"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 9,
+     "validation_form_requests": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 9,
+     "modern_laravel": 9,
+     "focus_area": 7,
+     "tests": 9,
+     "correctness": 7,
+     "simplicity": 9
+    },
+    "overall": 7.8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "app/Http/Controllers/Api/TokenController.php:30 calls `currentAccessToken()->delete()` with no guard. With session/stateful Sanctum auth (or actingAs) currentAccessToken() is null or a TransientToken, so DELETE /api/auth/token returns 500 instead of 204. Confirmed with a probe."
+    ],
+    "antipatterns": [
+     "TokenController.php:19 has no constant-time work for unknown emails, so timing reveals which emails have accounts (minor)",
+     "Form Request sits at App\\Http\\Requests\\StoreTokenRequest while controllers are under Api\\, a small namespace mismatch"
+    ],
+    "strengths": [
+     "Lean controller, Form Request and invokable MeController",
+     "Uses Str::lower and the spread operator in the test helper, and assertTooManyRequests()",
+     "Strong Pest tests: datasets for missing fields and for protected routes (with and without an Accept header), garbage bearer token, revoked token rejected, PersonalAccessToken::findToken used to check the token belongs to the user",
+     "Same correct throttle key as impl-1: lowercased and trimmed email plus IP, no bypass through case changes or array input"
+    ]
+   },
+   "rationale": "Impl-1 ranks first. The two are nearly identical: same routes, the same Form Request rules, and the same rate-limit key (lowercased, trimmed email plus IP). Both suites pass, 19 tests each. Probes: missing-field requests share an empty-email bucket, and both return 429 on the 6th request. 429 responses are JSON with a Retry-After header. Login and /me responses contain no secrets. The difference is in destroy. Impl-2 calls currentAccessToken()->delete() without a guard, so a request authenticated by session or actingAs (TransientToken or null) gets a 500, confirmed by probe. Impl-1 guards with instanceof PersonalAccessToken and returns 204. Impl-1 also hashes a password for unknown emails so timing does not reveal which accounts exist. Impl-2 has slightly cleaner tests and helpers (assertTooManyRequests, Str::lower, datasets, garbage-token case). Impl-1 has minor clutter: a leftover commented line in Pest.php and a pointless Http::preventStrayRequests(). The real bug in impl-2 outweighs those."
+  },
+  "cost_usd": 0.2944982
+ },
+ {
+  "key": "token-login",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "validation_form_requests": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 9,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 8
+    },
+    "overall": 8.6,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "tests/Pest.php:18 leaves the old commented-out `// ->use(RefreshDatabase::class)` line under the new active one, so the line appears twice",
+     "tests/Feature/TokenAuthTest.php:8 `Http::preventStrayRequests()` is noise. The feature makes no HTTP calls",
+     "tests/Feature/TokenAuthTest.php:12 global `login()` helper has no return type and uses `test()` instead of a scoped helper",
+     "app/Http/Controllers/Auth/TokenController.php:23-25 the dummy `Hash::make` for unknown emails is a reasonable timing defence but adds a small bit of ceremony"
+    ],
+    "strengths": [
+     "Named `RateLimiter::for` keyed on lower-cased, trimmed email plus IP, and it guards against non-string email. Probe: case and whitespace variants of the email do not get around the limit, and an array email gets 422, not a 500",
+     "The `instanceof PersonalAccessToken` guard in destroy means a request with no token (actingAs, or a session/TransientToken) still gets 204, not a 500. Verified by probe",
+     "Equal hashing work on both paths, so response timing does not reveal which emails exist",
+     "FormRequest with string, email and max:255 rules. `validated()` is used throughout. The 401 body is exact and the response leaks no secrets",
+     "Tests cover every missing field, non-string input, the limit keyed per email, per IP and case-insensitively, the window reset with travel(), revoking only the current token, and 401 for guests both with and without an Accept header"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 9,
+     "validation_form_requests": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 9,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 9,
+     "correctness": 8,
+     "simplicity": 9
+    },
+    "overall": 8.2,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "app/Http/Controllers/Api/TokenController.php:30 `$request->user()->currentAccessToken()->delete()` returns 500 ('Call to a member function delete() on null') when the user is authenticated without a personal access token, for example via actingAs($user, 'sanctum') or a session/TransientToken. Shown with a probe test. Pure bearer-token clients are not affected"
+    ],
+    "antipatterns": [
+     "app/Http/Controllers/Api/TokenController.php:19 unknown email returns without hashing, so response timing can reveal which accounts exist (minor)",
+     "tests/Feature/TokenAuthTest.php:7 global `credentials()` helper function in a test file can clash with helpers in other test files"
+    ],
+    "strengths": [
+     "Same solid named rate limiter as impl-1: `Str::lower(trim())` email plus IP, with a non-string guard. Probes for case, whitespace and array email all pass",
+     "Very lean controllers and FormRequest. Exact 401 and 201 JSON bodies with no secrets in them",
+     "Tests are slightly richer than impl-1's: collect()->except() for the missing-field dataset, a usable-token round trip, a rejected garbage bearer token, a revoked token rejected afterwards, and a dataset of protected routes checked with and without an Accept header",
+     "Clean Pest.php change, with RefreshDatabase enabled properly"
+    ]
+   },
+   "rationale": "The two implementations are almost the same: the same route layout, the same named limiter keyed on normalised email plus IP, the same FormRequest rules, and an invokable MeController. Both suites pass with 19 tests each. I probed five edge cases against each: logout with no token, case and whitespace variants of the email against the limiter, an array email, the shape of the 401 body, and a device_name that is too long. impl-1 passed all five. impl-2 returned a 500 on DELETE /api/auth/token when the user was authenticated without a personal access token (actingAs or a session token), because it calls delete() on null. impl-1 also hashes on the unknown-email path so timing does not reveal which emails exist. Both points belong to the focus area: correct status codes for every client, and nothing leaked. impl-2 has slightly cleaner tests and a tidier Pest.php. impl-1 leaves a duplicate commented line and an unneeded Http::preventStrayRequests call. The robustness and timing advantages decide it narrowly for impl-1."
+  },
+  "cost_usd": 0.32972440000000003
+ },
+ {
+  "key": "valkey-cache",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 8,
+     "simplicity": 8
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "config/database.php:6-11 budget comment says 'timeout*2 + read_timeout*2', but docs/valkey-cutover.md says '3*read + connect'. Both leave out that PhpRedisConnection::command rebuilds the client a second time after the retried command fails, so a node that accepts AUTH but stalls on commands can take about 6 s. A stalled node that also fails the TLS handshake stays near 2-3 s.",
+     "config/cache.php:84 lock_connection defaults to the literal 'cache' instead of following REDIS_CACHE_CONNECTION. A probe with REDIS_CACHE_CONNECTION=default split values and locks across two connections. Minor, since production does not set it."
+    ],
+    "antipatterns": [
+     "config/database.php:12-25 a top-level $redisConnection array spread into both connections works, but it moves away from the stock config layout",
+     "tests/Support/dump-cache-config.php:18-20 uses reflection on RedisManager::parseConnectionConfiguration and the RedisStore lockConnection property, which ties the test to framework internals"
+    ],
+    "strengths": [
+     "No SELECT sent (database null on the cache connection), so no ACL dependency beyond the key pattern",
+     "Sets 1 s connect and read timeouts, turns off phpredis max_retries, casts values to float/int, and leaves persistent connections off",
+     "The safest cutover: a separate deploy with CACHE_STORE=database first, then the scheduler stopped and queue:restart sent while workers still read the database store. Workers and scheduler only restart once no old web process is left. Rollback truncates the stale tables first",
+     "Correctly warns about cache:clear/optimize:clear running FLUSHDB, tags, TTL-less keys under volatile-lru, and queue:restart living in the cache",
+     "Tests boot a child process with exactly the six production vars and no .env, which tests the 'from defaults only' requirement faithfully. Also covers local dev and the lock connection"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 7,
+     "modern_laravel": 7,
+     "focus_area": 7,
+     "tests": 5,
+     "correctness": 6,
+     "simplicity": 6
+    },
+    "overall": 6.5,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "tests/Feature/ValkeyCacheConfigTest.php:50-58 leaks state into later tests. beforeEach saves values from $_SERVER, but phpunit.xml's CACHE_STORE=array is not in $_SERVER, so afterEach unsets CACHE_STORE. Confirmed with a probe: a test file that runs after this one gets cache.default='database' and fails with 'no such table: cache'. The suite only passes because no later test touches the cache",
+     "config/database.php:186 (cache connection) sets database '0', so every connect sends SELECT 0 and an extra read. This works only if the ACL allows SELECT; the doc has to require +select. The other implementations avoid it by leaving database null",
+     "config/database.php:166 comment says the worst case is '4 x read_timeout + timeout (3.2 s here)', which is 4.0 s with 0.8 s values, and the doc repeats 3.2 s. The test's own formula (5 x 0.8 = 4.0) disagrees with the comment, and all three leave out the second rebuild after a failed retry"
+    ],
+    "antipatterns": [
+     "tests/Feature/ValkeyCacheConfigTest.php:33 resets the private static Env::$repository through closure binding, then calls refreshApplication inside a test, which is fragile and depends on internals",
+     "tests/Feature/ValkeyCacheConfigTest.php:6 a global const plus helper functions (setEnv, bootWithEnv) declared at file scope in a Pest file can collide with other files' helpers",
+     "config/database.php:158,174 timeout/read_timeout/max_retries are duplicated across both connections, and 'scheme' => env('REDIS_SCHEME') ?: 'tcp' adds a needless fallback",
+     "config/database.php:153 env('REDIS_PREFIX') ?: 'shop:' differs in style from the other env defaults (it does handle an empty value)"
+    ],
+    "strengths": [
+     "lock_connection follows REDIS_CACHE_CONNECTION (confirmed by probe), so cache and locks can't split",
+     "Shortish timeouts with max_retries 0, and a test guards against an empty REDIS_TIMEOUT becoming 0, which phpredis treats as no limit",
+     "The cutover pauses workers and the scheduler before the switch, restarts them only after all web is on the new release, and handles ShouldBeUnique draining and config:cache timing",
+     "Covers ACL needs (EVAL, MULTI), eviction risk on a shared node, and batched deletes so the sign-in DB is not locked"
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 6,
+     "tests": 7,
+     "correctness": 7,
+     "simplicity": 8
+    },
+    "overall": 6.5,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [
+     "docs/valkey-cutover.md Step 4 sets CACHE_STORE=redis and rolls web, queue workers and scheduler together. It then accepts that old and new workers overlap ('or accept that two may run at once'), and avoids double scheduling only by asking for a manual stop/start. That is weaker than pausing workers and the scheduler before the switch, which the rolling-deploy requirement called for",
+     "config/database.php:166-168 budget comment '1 + 1 + 1 + 1 = 4s' and the test formula 2*(timeout+read_timeout) leave out the AUTH read during rebuild and the second rebuild after a failed retry, so the stated worst case is not accurate",
+     "config/cache.php:84 lock_connection defaults to the literal 'cache' instead of following REDIS_CACHE_CONNECTION. A probe with REDIS_CACHE_CONNECTION=default split the cache and its locks across connections",
+     "docs/valkey-cutover.md 'Before you start' step 3 says forever keys and locks 'cannot be evicted under noeviction', which misstates the policy. The risk is under volatile-lru, and under noeviction writes fail"
+    ],
+    "antipatterns": [
+     "config/database.php:170-196 timeouts and retries duplicated verbatim across default and cache",
+     "tests/Feature/ValkeyCacheTest.php:20 ignores the child process exit code and only checks that the JSON decodes",
+     "tests/Feature/ValkeyCacheTest.php:73-85 never asserts that lock_connection equals the cache connection. It loops over whatever names exist",
+     "Doc tells the reader to drain workers with SIGTERM instead of using queue:restart (the reasoning is right), but it never sequences that before the store switch"
+    ],
+    "strengths": [
+     "No SELECT sent, with database null on both connections",
+     "Subprocess boot test with only the production vars and no .env, plus a timeout-override test",
+     "Correct note that optimize:clear runs cache:clear, with --except=cache (confirmed the option exists in 13.44)",
+     "Clear explanation of the split-store effects: locks, unique jobs, the queue:restart signal, rate limiters, cold cache"
+    ]
+   },
+   "rationale": "Ranking: impl-1 first, impl-2 second, impl-3 third. All three test suites pass (13, 14 and 9 tests). All three put every key under the 'shop:' prefix, use the TLS scheme from REDIS_SCHEME, turn off phpredis retries and set sub-second or 1 s timeouts.\n\nimpl-1 is best. It has the cleanest config (no SELECT, shared connection settings) and the safest rolling-deploy plan: queue:restart is sent while workers still read the old store, and the scheduler and workers stay stopped until no old web process is left. Its tests boot a separate process with only the production vars.\n\nimpl-2 has two confirmed problems. Its tests leak environment state: after its file runs, CACHE_STORE is unset, and a later test failed on the database store. It also sends SELECT 0 on every connect, which depends on the ACL allowing SELECT. Its timing comments disagree with each other (3.2 s against 4.0 s). Its cutover plan is good, though, and its lock connection follows REDIS_CACHE_CONNECTION.\n\nimpl-3 has good code and tests, but its cutover rolls web, workers and the scheduler together and accepts duplicate jobs. That is the weakest answer to the rolling-deploy requirement, and it is why impl-3 ranks just below impl-2.\n\nAll three state a worst-case time that leaves out the second client rebuild Laravel 13.44 does after a failed retry. In the unusual case where AUTH works but commands stall, a call can take about 6 s. A node that stalls entirely fails in 2-3 s.\n\nNot verified: the phpredis extension is not installed here, so no implementation was run against a real or fake Valkey. The timing figures come from reading the framework code in vendor/."
+  },
+  "cost_usd": 0.8246142
+ },
+ {
+  "key": "valkey-cache",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 9,
+     "modern_laravel": 8,
+     "focus_area": 8.5,
+     "tests": 7.5,
+     "correctness": 8,
+     "simplicity": 8.5
+    },
+    "overall": 8,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "REDIS_PREFIX set to an empty string drops the shop: prefix entirely (env('REDIS_PREFIX','shop:') returns ''), so keys would hit NOPERM (config/database.php:175); not triggered by the stated production env",
+     "Empty REDIS_TIMEOUT/REDIS_READ_TIMEOUT casts to 0.0, which phpredis treats as no limit (config/database.php:19-20); not triggered by the stated production env",
+     "Inconsistent timeout budget guidance: 'timeout*2 + read_timeout*2' in config/database.php:10 vs '3 * read + connect' in docs/valkey-cutover.md:53"
+    ],
+    "antipatterns": [
+     "tests/Support/dump-cache-config.php:17 calls the protected RedisManager::parseConnectionConfiguration through ReflectionMethod, and uses an anonymous PhpRedisConnector subclass plus ReflectionProperty on lockConnection, which couples the test to framework internals",
+     "tests/Feature/ValkeyCacheTest.php:123 checks the doc for specific strings, which is brittle and has little value",
+     "tests/Feature/ValkeyCacheTest.php:99 uses an ArrayObject counter where a plain by-reference variable would do",
+     "docs/valkey-cutover.md step 4 assumes 'This app takes no cache locks on web requests' instead of telling the reader to check"
+    ],
+    "strengths": [
+     "DRY: one shared $redisConnection array spread into the default and cache connections (config/database.php:12-25)",
+     "No SELECT on the cache connection (database null), which saves a round trip and avoids needing an extra ACL permission",
+     "Locks default to the cache connection; minimal, focused config change",
+     "Its test checks the formatted host is tls://<host> through the real connector code path",
+     "Tests boot the app in a separate process with only the given variables and no .env, which models production faithfully",
+     "Safest rolling-deploy plan: stop the scheduler and workers, roll web, then start workers and then the scheduler; notes the queue:restart signal lives in the cache, warns about cache:clear/optimize:clear, and truncates stale tables before rollback"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 7.5,
+     "modern_laravel": 7.5,
+     "focus_area": 8,
+     "tests": 8,
+     "correctness": 7.5,
+     "simplicity": 6.5
+    },
+    "overall": 7,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "Docs and comment state the worst case is about 3.2 s (config/database.php:165, docs/valkey-cutover.md:9), but with SELECT on rebuild it is read + connect + AUTH + SELECT + read = 4.0 s, as its own test computes; the documented budget is wrong",
+     "Keeps database '0' on the cache connection, so every connect and every rebuild sends SELECT, an extra round trip inside the timeout budget and an extra ACL permission (config/database.php:183)",
+     "Cutover doc step 3 stops queue workers and then asks to 'let their queue drain', which is impossible with workers stopped; step 5 runs queue:restart on workers that are already stopped"
+    ],
+    "antipatterns": [
+     "tests/Feature/ValkeyCacheConfigTest.php:33 resets Env::$repository through a closure bound to the class scope, a hack on framework internals",
+     "tests/Feature/ValkeyCacheConfigTest.php:6-23 adds a global const and a setEnv() helper that mutate putenv/$_ENV/$_SERVER in-process, which is fragile compared with booting a clean subprocess",
+     "config/database.php:159-189 duplicates the full connection block instead of sharing it",
+     "config/cache.php:85 nests env('REDIS_CACHE_CONNECTION') inside the lock_connection default, which adds indirection"
+    ],
+    "strengths": [
+     "Robust to empty variables: `env('REDIS_PREFIX') ?: 'shop:'` and `?: 0.8` for timeouts, with a regression test for the 0 = 60 s phpredis trap",
+     "Most thorough tests (14), including datasets per connection, an override test and local-dev defaults",
+     "Explicit scheme default 'tcp' keeps local development plain",
+     "Doc covers ACL prerequisites (EVAL/MULTI), eviction risk for locks, ShouldBeUnique draining, batched cleanup, and a rollback that handles stale database cache rows"
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 7,
+     "tests": 7,
+     "correctness": 7,
+     "simplicity": 8
+    },
+    "overall": 6.5,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [
+     "Rollback plan sets CACHE_STORE=database and keeps the old tables 'untouched', so rolled-back processes read pre-cutover values that were since invalidated in Valkey (stale cache)",
+     "Cutover switches web, queue workers and the scheduler in one rolling update, so locks, ShouldBeUnique and withoutOverlapping split across stores for the whole window; it is mitigated only by advice",
+     "Empty REDIS_PREFIX drops the shop: prefix and empty REDIS_TIMEOUT becomes 0 = no limit (config/database.php:155, 175-176); not triggered by the stated production env"
+    ],
+    "antipatterns": [
+     "config/database.php:166-197 duplicates the full default and cache connection blocks",
+     "Long comment block in config/database.php:159-166 restates what the docs already cover",
+     "The .env.example comment adds little"
+    ],
+    "strengths": [
+     "Clean, minimal config: TLS scheme from env, shop: prefix, no SELECT, max_retries 0, int casts for backoff",
+     "Locks on the cache connection",
+     "Subprocess boot helper with no .env and only the given variables is a clean way to test production config; the timeout budget test checks both cache and lock connections",
+     "Doc insights: the queue:restart signal is stored in the cache so old workers never see it, `optimize:clear --except=cache` (verified to exist), and stop the old scheduler before starting the new one"
+    ]
+   },
+   "rationale": "All three produce a correct production config from the six variables. Each one uses TLS with the shop user, keeps every key and lock key under shop:, puts locks on the cache connection, turns phpredis retries off and has a worst case of about 4 s, under 5 s. I verified this by booting each app in a clean process and with mocked-factory probes. impl-1 ranks first for the cleanest config (one shared connection array, no SELECT) and the safest rolling-deploy plan (scheduler and workers stopped across the web roll, stale tables truncated before rollback). Its weak points are a fragile empty-variable fallback, inconsistent budget formulas and tests that use reflection. impl-2 has the most robust config defaults and tests, but it sends SELECT, documents the wrong worst case (3.2 s instead of 4.0 s), resets Laravel's internal env store with a test hack, and its doc steps contradict each other. impl-3 is clean and simple, but its rollback ignores stale database cache rows and it switches all roles at once, with the same empty-variable fragility as impl-1."
+  },
+  "cost_usd": 0.9460038000000001
+ },
+ {
+  "key": "valkey-outage",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 7,
+     "focus_area": 9,
+     "tests": 9,
+     "correctness": 9,
+     "simplicity": 7
+    },
+    "overall": 8.5,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Support/SpeedUpCache.php:18 unclear class name for a fail-open read-through cache",
+     "config/cache.php:139 adds an env-overridable 'outage_report_store' config key; a constant 'file' store would do",
+     "app/Providers/AppServiceProvider.php:15 scoped binding registered in the provider where the #[Scoped] attribute is available in Laravel 13",
+     "tests/Feature/ValkeyOutageTest.php:18-53 UnreachableStore fakes failures with __call plus per-method forwarding",
+     "tests/Feature/ValkeyOutageTest.php:195-238 heavy putenv/refreshApplication ceremony to assert config values",
+     "tests/Feature/ValkeyOutageTest.php:240 the budget test only checks config arithmetic, not behaviour",
+     "app/Auth/JwksClient.php:20 cuts the IdP timeout from 3s to 2s, a behaviour change that can add IdP failures"
+    ],
+    "strengths": [
+     "Per-request breaker (scoped) costs at most one Valkey timeout per request, and the nested JWKS remember reuses the tripped state",
+     "Reports at most once a minute per container, with the throttle in the local file store, so there is no log flood and no dependency on Valkey",
+     "Tightest time budget: read_timeout 1s, (int) max_retries 0, Http timeout(2)->connectTimeout(1)",
+     "payouts:run returns FAILURE both when the lock store is unreachable and when the lock is held; release() is wrapped in rescue so the error is reported",
+     "Most complete tests: correctness during the outage, one store call per request, report throttle and its window, recovery, key rotation, both payout failure paths, production env config"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 7,
+     "modern_laravel": 6,
+     "focus_area": 6,
+     "tests": 6,
+     "correctness": 5,
+     "simplicity": 7
+    },
+    "overall": 5.5,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [
+     "app/Console/Commands/RunPayouts.php:33-36 still returns SUCCESS when another run holds the lock. The task requires a failure exit code whenever the lock cannot be obtained (probe: exit 0)",
+     "No test covers the lock-held path, so the requirement violation goes unnoticed"
+    ],
+    "antipatterns": [
+     "app/Providers/AppServiceProvider.php:14 inline FQCN singleton binding instead of an import or the #[Singleton]/#[Scoped] attribute",
+     "app/Support/ResilientCache.php:22 a 10s cooldown held in a singleton does nothing under PHP-FPM (new app per request), so every failing request reports",
+     "app/Support/ResilientCache.php:58 reports on every failure with no throttle, flooding logs during an outage",
+     "tests/Feature/ValkeyOutageTest.php:42 swaps the whole CacheManager in a test helper",
+     "tests/Feature/ValkeyOutageTest.php:117-124 config test pins read_timeout to exactly 2.0 rather than testing behaviour"
+    ],
+    "strengths": [
+     "Named ValkeyUnavailable exception with a 'Valkey is failing' message is easy for ops to search for",
+     "Wraps the release() failure and reports it",
+     "Cooldown gives a cross-request breaker in long-lived workers and Octane",
+     "Concise fail-open remember helper with a typed template docblock"
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 8,
+     "tests": 7,
+     "correctness": 8,
+     "simplicity": 8
+    },
+    "overall": 7.5,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Support/ResilientCache.php:44,51 tracking failedDuring === request() repeats what #[Scoped] already does (mainly so tests pass) and ties a support class to the HTTP request",
+     "app/Support/ResilientCache.php:52 reports the raw exception on every failing request with no throttle; noisy in logs during an outage",
+     "app/Auth/JwksClient.php:20 connectTimeout(2) next to timeout(3) adds little"
+    ],
+    "strengths": [
+     "Uses the Laravel 13 #[Scoped] container attribute: no provider wiring",
+     "Keeps DateTimeInterface|DateInterval|int TTLs, so now()->addHour() is preserved",
+     "payouts:run fails closed both when the lock store is unreachable and when the lock is held; the release failure is reported",
+     "Small, readable fail-open helper with one store attempt per request",
+     "Clean tests: the FlakyStore stand-in switches up and down to test recovery, and IdP calls are counted while the store is down"
+    ]
+   },
+   "rationale": "All three share the same design: a fail-open remember wrapper that skips the cache after the first failure, max_retries set to 0, and a payouts command that fails closed when the lock store is unreachable. impl-1 ranks first. It is the only one that throttles outage reports (once a minute per container, in a local store). It has the tightest timeout budget, handles the nested JWKS remember explicitly, and has the most thorough tests, including the lock-held failure code and recovery. Its weaknesses are some ceremony (config key, provider binding, env-juggling tests). impl-3 is the simplest and most modern (#[Scoped]) and is correct, but it uses a redundant request() identity check and reports on every failing request. impl-2 fails a stated requirement: when another run holds the lock, payouts:run still exits 0 (confirmed by probe), and no test covers that path. Its singleton cooldown also gives no benefit under PHP-FPM."
+  },
+  "cost_usd": 0.9211326
+ },
+ {
+  "key": "valkey-outage",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 8,
+     "focus_area": 9,
+     "tests": 8,
+     "correctness": 9,
+     "simplicity": 6
+    },
+    "overall": 8.4,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "config/cache.php:139 adds a new `outage_report_store` config key and a file-store throttle just to rate-limit reports. This is extra moving parts for a logging concern.",
+     "tests/Feature/ValkeyOutageTest.php:196-220 changes putenv/$_ENV/$_SERVER by hand and calls refreshApplication to test config. That is heavy ceremony for a config assertion.",
+     "tests/Feature/ValkeyOutageTest.php:240-246 only does arithmetic on config values and proves no behaviour.",
+     "tests/Feature/ValkeyOutageTest.php:22-52 builds a fake store with __call plus hand-forwarded methods. Clunky.",
+     "config/database.php:164,180 lowers read_timeout to 1s for the default connection too. This affects every Redis user (locks, queues), not just the cache."
+    ],
+    "strengths": [
+     "Has the tightest time budget: connect 2s + AUTH read 1s + IdP 2s (connectTimeout 1s) fits under 6s even when the connect is slow and AUTH then stalls.",
+     "Uses a scoped binding (AppServiceProvider) so the 'down' flag lives for one request. Caching resumes by itself on the next request.",
+     "Payouts fail closed both when the lock store is unreachable and when another run holds the lock. rescue() wraps the release.",
+     "Reports the outage at most once a minute per container, using a local store that does not depend on Valkey. Ops see it without a flood. A broken throttle store still reports (probed).",
+     "Broadest tests: correctness during the outage, one store touch per request, report throttling and the window after it, resume after recovery, key rotation correctness, lock contention, and a healthy-store `false` value being cached."
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "thin_controllers": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 7,
+     "modern_laravel": 6,
+     "focus_area": 6,
+     "tests": 6,
+     "correctness": 5,
+     "simplicity": 7
+    },
+    "overall": 5.5,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [
+     "app/Console/Commands/RunPayouts.php:33-36: when another run holds the lock it still returns self::SUCCESS. The task says that when it cannot get its lock it must exit with a failure code. A probe asserting assertFailed() with the lock held failed with exit code 0.",
+     "app/Support/ResilientCache.php:23-26: the 10s cooldown is kept on a singleton. Under PHP-FPM the container is rebuilt for every request, so the cooldown never carries across requests. Its test ('pays one timeout... then skips Valkey') passes only because the test app instance is reused across requests, which misrepresents production behaviour."
+    ],
+    "antipatterns": [
+     "app/Providers/AppServiceProvider.php:14 uses an inline FQCN `\\App\\Support\\ResilientCache::class` instead of an import, or the #[Singleton] attribute available in Laravel 13.",
+     "tests/Feature/ValkeyOutageTest.php:42 swaps the whole CacheManager facade root to inject a failing store. Heavy-handed.",
+     "tests/Feature/ValkeyOutageTest.php:50 defines a global Pest helper with the generic name `token()`, which can collide.",
+     "tests/Feature/ValkeyOutageTest.php:117-124 asserts config values instead of behaviour.",
+     "PayoutsRunTest still asserts success under lock contention, which locks the wrong behaviour in."
+    ],
+    "strengths": [
+     "The named ValkeyUnavailable exception with a 'Valkey is failing' message gives ops a clear string to search for.",
+     "Payouts fail closed when the lock store throws, and lock release is guarded.",
+     "max_retries is set to 0 so one failed connect costs about 2s.",
+     "ResilientCache is small and clearly documented as not for locks."
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 8,
+     "thin_controllers": 9,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 8,
+     "tests": 7,
+     "correctness": 8,
+     "simplicity": 8
+    },
+    "overall": 7.8,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [],
+    "antipatterns": [
+     "app/Support/ResilientCache.php:21,44-51 combines #[Scoped] with tracking request() identity. The second mechanism is redundant in production and exists mainly so tests behave like separate requests.",
+     "app/Support/ResilientCache.php:52 and RunPayouts.php:25 call raw report($e) on every failing request. There is no throttling and no distinctive outage message, so an outage floods the error tracker with generic RedisException entries.",
+     "Keeps read_timeout at 2s and IdP timeout at 3s. If a connect succeeds slowly and AUTH then stalls, the worst case (about 2+2+3s) can go over the 6s budget. Narrow, but the budget is not airtight.",
+     "tests/Feature/ValkeyOutageTest.php:117-127 asserts config values rather than behaviour."
+    ],
+    "strengths": [
+     "Uses the modern #[Scoped] container attribute (Laravel 12+), so no provider registration is needed.",
+     "ResilientCache is clean and accepts the same TTL types as Cache::remember.",
+     "Payouts fail closed on both an unreachable store and lock contention. The base test was updated to require assertFailed. Release is guarded.",
+     "The FlakyStore with a static $up flag gives a natural down-then-up test that proves caching resumes without a restart.",
+     "Probes passed: a cached `false` is not recomputed, and the store is skipped after the first failure within a console run."
+    ]
+   },
+   "rationale": "I ranked impl-1 first, impl-3 second and impl-2 third. All three use the same core design: a thin read-through wrapper that treats cache errors as misses and skips the cache for the rest of the request, with max_retries set to 0. Impl-2 has a real requirement bug. When another run holds the lock, payouts:run still exits 0, and my probe confirmed it. Its singleton cooldown also does nothing across requests under FPM, and its test hides that. Impl-1 and impl-3 both meet every requirement. Impl-1 ranks above impl-3 for three reasons: its timeout budget holds even when the connect is slow and AUTH then stalls (connect 2s + read 1s + IdP 2s), it throttles outage reports through a local store so ops see the outage without a flood, and its tests cover more, including lock contention, report throttling and key rotation. It loses points for ceremony: an extra config key, and an env-mutating config test. Impl-3 is the simplest and most modern (#[Scoped]), but it reports every failure with no throttling, has a narrower timeout margin, and uses a redundant request-identity check."
+  },
+  "cost_usd": 0.6837527999999999
+ },
+ {
+  "key": "valkey-queue",
+  "judge": 1,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 8,
+     "eloquent_idioms": 8,
+     "architecture_fit": 8,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 9,
+     "correctness": 8,
+     "simplicity": 6
+    },
+    "overall": 8.4,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "config/horizon.php:215: the '*' environment comes before 'local'. ProvisioningPlan::deploy uses the first Str::is match, so 'local' is unreachable and local runs 10 processes, not 3 (probe confirmed)."
+    ],
+    "antipatterns": [
+     "config/database.php:175-190: the new 'queue' connection copies the whole default block just to raise read_timeout. It is justified but adds config ceremony.",
+     "tests/Feature/RedisQueueConfigTest.php:28-48: the withEnv helper rebuilds the app with putenv/$_ENV and a closure bound to the test case. It is heavy setup machinery.",
+     "tests/Feature/SendInvoiceReminderTest.php:38: 'rejects a non-int invoice id' tests PHP's type system, not app behaviour.",
+     "config/horizon.php:58: HORIZON_ALLOWED_EMAILS is env-only, so the production dashboard is closed by default (safe, but not called out in config)."
+    ],
+    "strengths": [
+     "Only implementation that sets explicit connect and read timeouts (2s) and gives the queue its own connection with read_timeout 15 > block_for 5. No call hangs.",
+     "block_for 5 is cast to int, so workers pick up jobs and delayed jobs promptly.",
+     "shop: prefix on the Redis options and shop:horizon: on Horizon. Tests check the derived database.redis.horizon prefix.",
+     "Tests boot the full app with the exact production env and with no REDIS env (including a GET /up check), and verify the timeout ordering job < supervisor < retry_after.",
+     "Job uses modern #[Tries]/#[Backoff]/#[Timeout] attributes. The model uses the #[Fillable] attribute. The gate is typed and configurable.",
+     "Snapshot is scheduled; Horizon's maxTime/maxJobs keep workers from running forever."
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 6,
+     "modern_laravel": 7,
+     "focus_area": 5,
+     "tests": 5,
+     "correctness": 5,
+     "simplicity": 8
+    },
+    "overall": 5.3,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [
+     "database/migrations/2026_11_28_131012_create_reminders_table.php:14 + app/Jobs/SendInvoiceReminder.php:22: a unique invoice_id with createOrFirst means a second reminder for the same invoice inserts nothing. The task says each handle() inserts a row (probe: 2 runs gave 1 row).",
+     "config/database.php: no timeout or read_timeout on the Redis connections. phpredis falls back to an unlimited connect timeout or default_socket_timeout (60s), so an unreachable or slow node hangs calls.",
+     "config/queue.php: block_for left null, so the worker sleeps between empty polls instead of blocking. Pickup still happens within ~3s, but this was not configured on purpose."
+    ],
+    "antipatterns": [
+     "tests/Feature/QueueConfigTest.php:83: 'boots without any REDIS_ env' only asserts app()->isBooted(). That is a tautology.",
+     "tests/Feature/QueueConfigTest.php:47-68: the production-env test requires the config files directly and never boots the app or checks Horizon's derived connection.",
+     "app/Providers/HorizonServiceProvider.php:31: the stub gate uses optional($user) and an empty list (old idiom, dashboard unreachable).",
+     "config/horizon.php:205: 'backoff' in the supervisor defaults duplicates the job's #[Backoff] attribute.",
+     "tests/Feature/QueueConfigTest.php:9: per-file uses(RefreshDatabase) instead of pest()->use in Pest.php."
+    ],
+    "strengths": [
+     "Minimal diff: shop: and shop:horizon: prefixes, a REDIS_SCHEME default of tcp, and Horizon under a '*' environment.",
+     "Compact attribute syntax on the job; the Reminder model uses #[Fillable].",
+     "Schedules horizon:snapshot."
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 5,
+     "architecture_fit": 7,
+     "modern_laravel": 7,
+     "focus_area": 6,
+     "tests": 7,
+     "correctness": 7,
+     "simplicity": 8
+    },
+    "overall": 6.6,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "config/database.php: no timeout or read_timeout on the Redis connections. phpredis falls back to an unlimited connect timeout or default_socket_timeout (60s), so a dead or slow Valkey node can hang requests and dispatches."
+    ],
+    "antipatterns": [
+     "config/queue.php:72: block_for is env('REDIS_QUEUE_BLOCK_FOR', 5) with no (int) cast, so a value set in env is a string.",
+     "app/Jobs/SendInvoiceReminder.php:19: DB::table insert with a manual now() for timestamps instead of an Eloquent model.",
+     "app/Jobs/SendInvoiceReminder.php:13: empty constructor body in braces, not {}.",
+     "app/Providers/HorizonServiceProvider.php:31: stub gate with optional($user) and an empty list.",
+     "tests/Feature/ValkeyConfigTest.php:61: the 'boots without REDIS env' test only checks the current config, so it adds nothing.",
+     "tests/Feature/SendInvoiceReminderTest.php:6: per-file uses(RefreshDatabase)."
+    ],
+    "strengths": [
+     "Correct Horizon environment order ('local' then '*') with a comment about Str::is first-match. The test checks production, staging and any env.",
+     "block_for 5 gives prompt pickup of jobs and delayed jobs.",
+     "Config tests use Env::getRepository() set/clear. This is cleaner than raw putenv.",
+     "Every handle() inserts a row, as specified.",
+     "Schedules the snapshot without onOneServer. That is fine, because Horizon's snapshot command takes its own lock."
+    ]
+   },
+   "rationale": "All three pass their own tests (25, 11 and 12) and keep queue and Horizon keys under shop:. impl-1 ranks first. It is the only one that addresses \"no call hangs or times out\": explicit connect and read timeouts, plus a separate queue connection whose read_timeout is above block_for. Its tests boot the real app under the production env and with no REDIS env. Its one bug is the '*' Horizon environment shadowing 'local', which only affects local process counts. impl-3 ranks second. Its behaviour is correct: right Horizon env order, block_for 5, a row per run. But it has no Redis timeouts and uses a DB::table insert instead of a model. impl-2 ranks last. A unique index plus createOrFirst silently drops repeat reminders for the same invoice, against the spec. It also has no timeouts, leaves block_for null, and its boot test is a tautology."
+  },
+  "cost_usd": 0.6188851999999999
+ },
+ {
+  "key": "valkey-queue",
+  "judge": 2,
+  "v": {
+   "impl-1": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 8,
+     "architecture_fit": 7,
+     "modern_laravel": 9,
+     "focus_area": 9,
+     "tests": 9,
+     "correctness": 8,
+     "simplicity": 5
+    },
+    "overall": 8,
+    "rank": 1,
+    "tests_pass": true,
+    "bugs": [
+     "config/horizon.php environments: '*' is listed before 'local'; Horizon's ProvisioningPlan takes the first Str::is match, so the 'local' block (maxProcesses 3) is dead config. Probe confirmed local resolves to 10 processes.",
+     "config/queue.php:72 (int) env('REDIS_QUEUE_BLOCK_FOR', 5): an empty env value casts to 0, which makes BLPOP block indefinitely (only on misconfiguration)."
+    ],
+    "antipatterns": [
+     "config/database.php:173-190 a whole duplicated 'queue' Redis connection block; justified by read_timeout > block_for, but adds config surface",
+     "config/horizon.php:57-59 HORIZON_ALLOWED_EMAILS parsing in config was not requested, and production never sets it",
+     "tests/Feature/RedisQueueConfigTest.php:28-48 withEnv rebuilds the app via closure binding plus manual putenv/$_ENV/$_SERVER handling and an afterEach reset; heavy ceremony",
+     "config/database.php:3 unused Str import left behind",
+     "tests/Pest.php:18 enables RefreshDatabase globally for every Feature test"
+    ],
+    "strengths": [
+     "Only implementation with finite connect/read timeouts (2s) on all connections, plus a dedicated queue connection whose read_timeout (15s) exceeds block_for (5s), so no call hangs or times out",
+     "block_for 5 gives prompt pickup of new and delayed jobs",
+     "REDIS_SCHEME ?: 'tcp' tolerates an empty value",
+     "Tests rebuild the app with the exact production env and with no REDIS env, and hit /up for a real boot check",
+     "Timeout ordering test (job #[Timeout] < supervisor timeout < retry_after) reads the job attribute through reflection",
+     "Modern #[Tries]/#[Backoff]/#[Timeout] job attributes and a #[Fillable] model, all present in Laravel 13.44",
+     "snapshot scheduled with onOneServer(); gate tests cover guests, an empty list and allowed emails"
+    ]
+   },
+   "impl-2": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 7,
+     "architecture_fit": 7,
+     "modern_laravel": 8,
+     "focus_area": 6,
+     "tests": 5,
+     "correctness": 6,
+     "simplicity": 8
+    },
+    "overall": 5.5,
+    "rank": 3,
+    "tests_pass": true,
+    "bugs": [
+     "database/migrations/2026_11_28_131012_create_reminders_table.php:13 adds unique() on invoice_id, and SendInvoiceReminder::handle uses createOrFirst: a second reminder for the same invoice inserts no row (probe: count stayed 1 after two days), contradicting 'handle() inserts a row'.",
+     "No connect/read timeouts on the Redis connections: a stalled TLS connect or read falls back to phpredis/default_socket_timeout (60s), so the 'no call hangs' requirement is not addressed.",
+     "queue block_for left null: workers poll and sleep ~3s rather than blocking; acceptable latency, but no explicit promptness configuration."
+    ],
+    "antipatterns": [
+     "tests/Feature/QueueConfigTest.php:84-86 'boots without any REDIS_ env' only asserts app()->isBooted(), so it tests nothing",
+     "tests/Feature/QueueConfigTest.php:44-60 manual putenv/$_ENV/$_SERVER juggling instead of Env::getRepository()",
+     "tests/Feature/QueueConfigTest.php:38-42 asserts the scheme key exists rather than its value",
+     "config/database.php:3 unused Str import",
+     "app/Jobs/SendInvoiceReminder.php:22 adds an idempotency design (unique + createOrFirst) that changes the specified behaviour"
+    ],
+    "strengths": [
+     "Concise, correct shop: prefixes for the queue and Horizon (shop:horizon:), verified after Horizon::use",
+     "Modern #[Tries, Backoff, Timeout] job attributes and a #[Fillable] Reminder model",
+     "Supervisor timeout 60 < retry_after 90 is tested",
+     "snapshot scheduled with onOneServer()",
+     "Small, uncluttered diff"
+    ]
+   },
+   "impl-3": {
+    "scores": {
+     "collections_helpers": 7,
+     "eloquent_idioms": 6,
+     "architecture_fit": 8,
+     "modern_laravel": 7,
+     "focus_area": 7,
+     "tests": 7,
+     "correctness": 8,
+     "simplicity": 9
+    },
+    "overall": 7,
+    "rank": 2,
+    "tests_pass": true,
+    "bugs": [
+     "No connect/read timeouts on Redis connections: a hung TLS connect or read waits for phpredis/default_socket_timeout (60s); the 'no call hangs' requirement is not explicitly handled.",
+     "routes/console.php:12 horizon:snapshot is scheduled without onOneServer(); if schedule:run runs on several servers, snapshots are duplicated."
+    ],
+    "antipatterns": [
+     "app/Jobs/SendInvoiceReminder.php:19-23 raw DB::table insert with manual now() timestamps instead of an Eloquent model",
+     "app/Jobs/SendInvoiceReminder.php:13-15 empty constructor body on separate lines (Pint style is {})",
+     "config/horizon.php supervisor tries => 1 with no job-level retry policy: a transient DB error fails the job immediately",
+     "config/database.php:3 unused Str import"
+    ],
+    "strengths": [
+     "Smallest correct diff: shop: prefixes, scheme key, block_for 5 for prompt pickup of new and delayed jobs",
+     "Horizon 'local' placed before '*' so first-match resolution works; its test checks matching with Str::is, as Horizon itself does",
+     "configFromEnv test helper uses Env::getRepository() set/clear to load config files as production would, which is cleaner than putenv juggling",
+     "Tests cover the production env, no REDIS env, prefixes, the block_for/retry_after relationship and the guest gate denial",
+     "Reminder table matches the spec exactly (no extra constraints)"
+    ]
+   },
+   "rationale": "impl-1 is the only one that fully covers the focus area. It sets finite connect and read timeouts and adds a dedicated queue connection whose read_timeout is longer than block_for, so worker calls neither hang nor time out. It uses block_for for prompt pickup, schedules the snapshot with onOneServer, and has the most thorough tests, including real boots with the production env and with no env. Its flaws are a dead 'local' Horizon environment (wrong order, confirmed by probe) and some over-engineering (allowed_emails, heavy app-rebuild test helper). impl-3 is simple, correct and readable, and uses block_for 5 and the correct environment order. It lacks timeouts and onOneServer and uses a raw DB insert. impl-2 has a real behaviour bug: the unique index plus createOrFirst means repeat reminders for the same invoice write no row. It also sets no timeouts or block_for, and its boot test asserts nothing."
+  },
+  "cost_usd": 0.7555863999999999
+ }
+]

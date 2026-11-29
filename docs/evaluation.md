@@ -1,6 +1,6 @@
 # Evaluation
 
-All evaluations used fresh Laravel 13 apps (13.33 up to round 7, 13.43 in round 8): PHPUnit, Pest 5 and Filament 5 variants, and in round 8 a variant with five Spatie packages. **Claude Sonnet** did the building and **Claude Opus** the blind judging. Judges scored each build from 1 to 10 on:
+All evaluations used fresh Laravel 13 apps (13.33 up to round 7, 13.43 in round 8, 13.44 in round 9): PHPUnit, Pest 5 and Filament 5 variants, and in round 8 a variant with five Spatie packages. **Claude Sonnet** did the building and **Claude Opus** the blind judging. Judges scored each build from 1 to 10 on:
 - collections and helpers
 - thin controllers
 - validation and Form Requests
@@ -61,6 +61,11 @@ All evaluations used fresh Laravel 13 apps (13.33 up to round 7, 13.43 in round 
 | password-reset-links (holdout) | Mailed reset and invite links that a forged `Host` header can't redirect |
 | activity-feed (holdout) | A polymorphic feed with tied timestamps, a type filter and deleted subjects |
 | team-roles-page (probe) | A small admin page of members and roles that tests for over-engineering |
+| valkey-cache | Cache and locks moved to a TLS-only Valkey with an ACL user, a time budget and a cutover plan |
+| persistent-valkey | Persistent connections under mod_php without locks landing in the wrong database |
+| valkey-outage | Sign-in that survives a cache outage, a payouts lock that doesn't |
+| valkey-queue (holdout) | The queue and Horizon on a shared, access-restricted Valkey |
+| orders-today (probe) | A small cached count that tests for over-engineering |
 
 ## Skill vs no skill
 
@@ -333,6 +338,72 @@ Revision 2, from revision 1: "send it after the closure returns" led a payment-s
 **Caveats.** Hidden tests are at the ceiling on nine of ten new tasks, so the evidence is the misses (one pilot, three builds per arm) and judge scores from two replicates, which move by up to 3.5 points on one task between replicates (shipments-api, draft). Six builds were killed by the session (exit 143) and rebuilt once, and their tasks were judged again; that re-judging moved v0.4.0's regression mean by 0.07 / 0.29 through judge variance alone. Replicate N judges build N, so the third build of each target and holdout counts only toward hidden tests and misses. The rubric reflects the conventions the skill teaches.
 
 Raw judgements, mappings, per-build stats, hidden-test results, static and miss counts are in [`eval/results/packages-round/`](../eval/results/packages-round). CI checks that the judge, build and hidden-test tables re-derive from them.
+
+## Redis and Valkey connections (round 9)
+
+This round came from moving a production Laravel 12.73 app (Apache mod_php, phpredis 6.3, 0.5 vCPU tasks) from the `database` cache store to TLS-only ElastiCache Valkey 8 with a per-tenant ACL user. The move hit gaps the skill didn't cover: `REDIS_SCHEME=tls` was silently ignored, unset timeouts let a hung node hold requests for 60 s, per-request TLS handshakes timed out under load, and persistent connections can put a lock in the wrong database. Five researchers read Laravel 11.57, 12.73/12.74 and 13.44, phpredis 6.3.0 and 6.4.0RC1, predis 2.4 and 3.8, Horizon and Octane, and the Redis, Valkey and ElastiCache docs (plan in [docs/plans/redis-connections.md](plans/redis-connections.md)). The changes:
+- **New `references/redis.md`.** Client choice and the config keys that differ between phpredis and predis; the missing `scheme` key, `url` overrides, certificate host names, ACL users and the categories Laravel needs; prefix layering against ACL key patterns; timeouts (unset means `default_socket_timeout`, and on 13.26+ a read against a silent node costs about three timeouts); persistent connections and the phpredis pool (`persistent_id` is ignored by default, and phpredis's own retry can run a db 0 command in db 1, phpredis issue #1920: set `max_retries => 0`); READONLY after a failover per Laravel version; fail-open for speed-up reads only; the `database` store's unpruned rows; store switches in a rolling deploy; eviction; cluster mode; testing without Redis.
+- **`SKILL.md` §8.** Four bullets scoped to tasks that set up or change Redis connections, one checklist line, one References row.
+
+**Method.** Arms `plain`, `prev` (v0.5.1) and the change, on Laravel 13.44. The new tasks' hidden tests run against a real server: a PHP 8.5 + phpredis 6.3.0 container next to a TLS-only Valkey 8 with ACL users (`shop` may touch only `shop:*` keys and no `@dangerous` commands), a host that accepts TCP and never answers, and a host that refuses connections ([eval/valkey/](../eval/valkey)). The build's `.env` is removed first, so it runs from config defaults plus the production env the brief lists. Every hidden test passed two or more correct reference builds and failed the trap on a naive one. The draft was written from the research before any build. An Opus reviewer checked the draft against source and the Valkey stack (20 findings, all fixed before the first skill build), and another checked the tasks for fairness (test-only fixes, no brief changes after the pilot). Two revisions followed, each from defects the judges found in target-task builds only, then three more at the maintainer's request after the PR opened.
+
+There are three targets (valkey-cache: move the cache and locks to the TLS node with an ACL user and a time budget; persistent-valkey: persistent connections under mod_php; valkey-outage: sign-in survives an outage, the payouts lock doesn't), one holdout (valkey-queue: the queue plus Horizon on the same node) and one probe (orders-today: a cached count where Redis is already set up). The regression set is scheduled-reports, shipment-sync, coupon-redeem, carrier-quote, token-login, caching and sales-report. Targets and the holdout have three builds per skill arm and one `plain`; the probe and regression tasks two. Two blind Opus judges per task scored replicates 1 and 2.
+
+**Hidden tests** (the primary measure):
+
+| Task | No skill | v0.5.1 | Draft | This version |
+|---|---|---|---|---|
+| persistent-valkey | 11/15 | 33/45 | **45/45** | **45/45** |
+| valkey-cache | 6/6 | 18/18 | 18/18 | 18/18 |
+| valkey-outage | 7/7 | 21/21 | 21/21 | 21/21 |
+| valkey-queue (holdout) | 5/5 | 15/15 | 15/15 | 15/15 |
+| orders-today (probe) | 4/4 | 8/8 | 8/8 | 8/8 |
+| Regression (5 tasks with hidden tests) | – | 74/74 | 74/74 | 74/74 |
+
+persistent-valkey separates the arms. Every v0.5.1 build and the `plain` build fail the same four lock tests: after a dropped socket, phpredis reconnects without re-selecting db 0, and the `payouts:run` lock lands in the cache's database, where another container doesn't see it. All three v0.5.1 builds gave each connection its own `persistent_id`, which phpredis ignores while pooling is on (the default). All builds of this version set `max_retries => 0` with persistent connections and pass. The other tasks are at the ceiling for every arm: when a brief states TLS, an ACL prefix and a time budget outright, Sonnet already gets the scheme, prefix and timeouts right (the `plain` valkey-cache build even budgets for Laravel 13's retry).
+
+**Judges** (mean overall score, replicates 1 / 2):
+
+| Task set | No skill | v0.5.1 | This version |
+|---|---|---|---|
+| Target (3 tasks) | 5.58 / – | **7.80 / 7.55** | 7.40 / 7.10 |
+| Holdout (1 task) | 6.80 / – | 5.40 / 6.75 | **8.20 / 8.00** |
+| Probe (1 task) | 6.75 / – | 8.10 / 8.35 | 8.15 / 7.90 |
+| Regression (7 tasks) | – | 7.81 / 7.97 | 7.97 / 7.75 |
+| All 12 | 6.06 / – | 7.63 / 7.80 | 7.86 / 7.62 |
+
+v0.5.1 was judged again next to each version, so its numbers move between rounds (its target mean was 7.83 / 7.57 next to revision 2).
+
+The judges score this version lower on the targets in both replicates (7.40 / 7.10 against 7.80 / 7.55). The four new Redis tasks were rebuilt on the final text and judged again with every arm. valkey-outage scores above v0.5.1 in both replicates (8.45 / 8.00 against 7.65 / 7.45). valkey-cache stays lower (6.75 / 6.80 against 8.25 / 8.20): its builds now keep the cache on database 0 with `max_retries => 0`, and the judges dock the `SELECT 0` that a set `database` still sends (they prefer a null `database`, which sends none), plus cutover-doc steps and timing comments. On persistent-valkey (7.00 / 6.50 against 7.50 / 7.00) the judges disagree with the hidden tests in one direction and have a fair point in another:
+- They gave the v0.5.1 builds 6 to 8.5 and listed none of their lock leaks, and judgements in every round asked for a distinct `persistent_id`, which phpredis 6.3 ignores while pooling is on (`library.c:899-949`, default `redis.pconnect.pool_pattern=""`). One final-round judge again called `max_retries => 0` "a doubtful premise" (phpredis re-selecting the database itself; it re-selects only a non-zero db). Judges run in a sandbox without a Redis server, so they can read the config but not watch a socket drop.
+- Most judgements docked a real cost of `max_retries => 0`: after a socket drops mid-request, the next non-idempotent command (a lock `SET NX`, a release `EVAL`, a `SETEX`) throws, because 13.26+ retries only idempotent commands. `references/redis.md` states it and names the alternative that keeps phpredis's retry (`pool_pattern=i` plus a distinct `persistent_id` per connection).
+
+On valkey-cache and valkey-outage the judges found things they could check: two connections per request (locks on db 0, cache on db 1) and the extra connect this costs in an outage, tests that boot `artisan tinker` in a subprocess, cutover docs with wrong steps, and in revision 1 a hand-rolled try/catch in each caller. The revisions aimed at these. No valkey-outage build read a reference file, so only the `SKILL.md` bullets could reach them. The target means moved from 6.52 (draft) to 6.05 / 6.53 (revision 1), 6.55 / 6.97 (revision 2), 6.47 / 7.08 (revision 3), 5.97 / 7.40 (revision 4) and 7.40 / 7.10 (revision 5). v0.5.1's moved between 7.47 and 7.83 over the same rounds.
+
+**What the revisions changed.** Revision 1, from the draft: the fail-open example became one shared class with the `remember()` shape, added only when the task asks for outage behaviour, and the text says to keep the timeouts a task states (draft builds lowered a stated 2 s connect timeout to 1 s and wrapped each caller); `max_retries` keeps the `REDIS_MAX_RETRIES` override; the cutover section says to smoke-test from the new release and to clear the `database` store before rolling back. Revision 2, from revision 1: a working `scheme` line stays as it is (builds rewrote one to the `'tcp'` default, which throws on 13.12+ with a `tls://` host); each named connection is its own connect and timeout; a short Testing section (assert config in-process, no `tinker` subprocesses). Revision 2 touches only Redis-connection text. The three targets and the holdout (a Redis task whose builds read `references/redis.md`) were rebuilt and judged again. The probe and regression builds are revision-1 builds: none of them read `references/redis.md`, so they differ from this version only in the four Redis-scoped `SKILL.md` bullets. Revision 1's target and holdout builds are kept as arm `rev1`.
+
+After the final review, a few corrections went into the text without another rebuild: `env('REDIS_SCHEME') ?: 'tcp'` (an empty value no longer gives `://host`), the ACL rule in `SKILL.md` (a key pattern matches the connection prefix; queue keys don't carry `cache.prefix`), the cost of `max_retries => 0` and the `pool_pattern=i` alternative, predis `retry` with `max_retries` on 13.19+, web requests in the cutover plan, and the scope guard on the eviction bullet. Revisions 3 to 5 came later, and the final builds of all four new Redis tasks (persistent-valkey included) were made from the final text, so they have every correction.
+
+Revision 3, from revision 2's judged valkey-cache and valkey-outage builds: when a cache store first moves to Redis, its `lock_connection` points at the cache connection, so a request makes one connect, not two; an app already on Redis keeps its lock connection, database and prefix. All three valkey-cache builds then used one connection, and all three valkey-outage builds (an app already on Redis) kept theirs. Only these two tasks were rebuilt and judged again. Revision 2's builds of them are kept as arm `rev2`.
+
+Revision 4, from revision 3's judged valkey-cache builds (every judgement flagged the cache in database 1): when a cache store first moves to Redis on a node shared with other apps, every connection stays on database 0 and the prefix separates the apps. Before Valkey 9.1 an ACL has no database rule, so db 1 isolates nothing, and cluster mode rejects `SELECT 1`. valkey-cache and valkey-queue were rebuilt; all three valkey-cache builds moved to database 0. Replicate 2's valkey-cache score rose above v0.5.1 (7.70 against 7.25). Replicate 1's fell (5.75), because that build kept phpredis's `max_retries` at 3: on a closed socket phpredis reconnects up to `max_retries` times, each with a backoff and a connect, and with 2 s timeouts that can pass the brief's 5 s (`library.c` `redis_check_eof`, 6.3.0). v0.5.1's builds had set 0 there.
+
+Revision 5, from that finding: a request with a hard time budget sets `max_retries => 0`, with the worst case (about 9 s with three retries and 2 s timeouts) and the cost of 0 spelled out. One valkey-outage build then moved an existing app's cache database and lock connection to save a `SELECT`, so the first-move rules in `SKILL.md` became one sentence followed by a bold "an app already on Redis keeps its lock connection, database and prefix". A second valkey-outage build still did so, citing the time budget; one v0.5.1 build moved the database too. All four new Redis tasks were rebuilt on the final text and judged again with every arm. Every valkey-cache and valkey-outage build set `max_retries => 0`, and every persistent-valkey build kept database 1 and its lock connection. A first rebuild of revision 5 was discarded: builders from a cancelled run kept editing the same folders. Revision 3's and 4's builds are kept as arms `rev3` and `rev4`.
+
+**Pass bar.**
+1. Hidden tests: this version passes 181/181 on every task that has them, v0.5.1 169/181 and `plain` 33/37. It beats both on persistent-valkey and is level elsewhere: **met** on the primary measure.
+2. Judge score on the targets not lower than v0.5.1: **not met** (7.40 / 7.10 against 7.80 / 7.55). Revision 3 was 1.00 lower in replicate 1 and level in replicate 2; the final text is 0.40 and 0.45 lower. Bugs per build on targets 1.33 / 1.33 against 1.00 / 1.83. valkey-outage is higher in both replicates. valkey-cache is lower by 1.50 / 1.40 (the `SELECT 0`, docs and timing comments). persistent-valkey is lower by 0.50 in both, partly for the `persistent_id` belief above and partly for the real cost of `max_retries => 0`.
+3. Regression mean ≥ v0.5.1 − 0.3 (7.97 / 7.75 against 7.81 / 7.97), regression hidden tests not lower, probe simplicity ≥ v0.5.1 − 0.5 (8.00 / 8.50 against 7.00 / 8.00): **met**.
+4. The skill fired in every `skill` and `prev` build: **met** (56/56 judged builds; every rebuild fired it too).
+
+**Non-regression checks.**
+- **Static checks** (`eval/static.py`, all builds): `catch (\Throwable)` 0.36 against 0.39 per build, `report(` 0.39 against 0.46, `Cache::lock` 0.29 against 0.32, Pint 0.79 against 0.79 files to fix per build. No sign that the new text spreads fail-open wrappers.
+- **Triggering and audit traps** were not rerun: the skill description and audit mode didn't change.
+- **Cost:** builds cost $0.48 against $0.49 and took 113 against 139 seconds. `SKILL.md` grew from 445 to 451 lines; `references/redis.md` is 214 lines. The round cost about $48 in builds and $70 in judging, plus the research, review and reference-build agents.
+
+**Caveats.** One task separates the arms on hidden tests, and its trap (phpredis issue #1920) is the most specific rule in the change. The other four new tasks are at the ceiling, so they show no regression but no gain either. Judge scores on the targets disagree with the hidden tests on persistent-valkey and are lower on valkey-cache; per-task scores move by up to 2 points between replicates and rounds here, and five revisions against two replicates leave room to fit the judges' noise. Four run-3 builds were killed by the session (exit 143) and rebuilt once; run 3 counts only toward hidden tests. Hidden tests were fixed after the pilot where a test was stricter than its brief (a held-lock exit code, a circuit breaker that resumes caching after 15 s, a hard-coded queue name, an unstated empty-poll limit) and where it trusted the build's own lock database. After the PR review four were tightened (both connections reused, a lock acquired after a drop, a silent fallback during an outage, balances per merchant); no build's result changed. Each fix applied to every arm, and the reference builds were re-gated. valkey-cache allows 8 s per call against the brief's 5 s on purpose: on 13.26+ a read against a silent node costs about three timeouts, and the test is there to catch the 60 s hang.
+
+Raw judgements, mappings, per-build stats, hidden-test results and static counts are in [`eval/results/redis-round/`](../eval/results/redis-round). CI checks that the judge, build and hidden-test tables re-derive from them.
 
 ## Audit mode
 
