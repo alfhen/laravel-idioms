@@ -1,22 +1,22 @@
 {
  "valkey-cache": {
   "impl-1": "prev",
-  "impl-2": "skill",
+  "impl-2": "rev3",
   "impl-3": "plain"
  },
  "persistent-valkey": {
-  "impl-1": "skill",
+  "impl-1": "rev2",
   "impl-2": "plain",
   "impl-3": "prev"
  },
  "valkey-outage": {
-  "impl-1": "skill",
+  "impl-1": "rev3",
   "impl-2": "plain",
   "impl-3": "prev"
  },
  "valkey-queue": {
   "impl-1": "prev",
-  "impl-2": "skill",
+  "impl-2": "rev3",
   "impl-3": "plain"
  },
  "orders-today": {

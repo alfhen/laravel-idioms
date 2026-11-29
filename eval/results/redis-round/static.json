@@ -1556,7 +1556,7 @@
    "Log:: call": 0,
    "catch (\\Throwable)": 0,
    "money package": 0,
-   "pint files to fix": 1
+   "pint files to fix": 0
   }
  },
  "sales-report-prev-1": {
@@ -3437,11 +3437,11 @@
    "#[Locked]": 0,
    "throttle middleware": 0,
    "encrypted cast": 0,
-   "report(": 3,
+   "report(": 2,
    "Log:: call": 0,
-   "catch (\\Throwable)": 4,
+   "catch (\\Throwable)": 3,
    "money package": 0,
-   "pint files to fix": 3
+   "pint files to fix": 1
   }
  },
  "valkey-outage-skill-3": {
@@ -3506,7 +3506,7 @@
    "Log:: call": 0,
    "catch (\\Throwable)": 3,
    "money package": 0,
-   "pint files to fix": 1
+   "pint files to fix": 0
   }
  },
  "valkey-queue-plain-1": {
@@ -3896,7 +3896,7 @@
    "Log:: call": 0,
    "catch (\\Throwable)": 0,
    "money package": 0,
-   "pint files to fix": 2
+   "pint files to fix": 1
   }
  },
  "valkey-queue-skill-3": {

@@ -51,7 +51,15 @@ Left out because unverified: MemoryDB, Upstash, Memorystore and Redis Cloud spec
   2. Judge mean on targets not lower than `prev`.
   3. Regression mean ≥ `prev` − 0.3 in both replicates, regression hidden tests not lower, probe simplicity ≥ `prev` − 0.5.
   4. The skill fired in every `skill` and `prev` build.
-- **Revise loop (at most two, then one more on request):** from target-task judge findings only; rebuild `skill` on the tasks a revision could touch. A third revision (one connection for cache and locks) was added at the maintainer's request after the PR opened.
+- **Revise loop (at most two, then one more on request):** from target-task judge findings only; rebuild `skill` on the tasks a revision could touch. Revisions 3 to 5 (one connection for cache and locks; database 0 on a shared node; `max_retries => 0` under a time budget) were added at the maintainer's request after the PR opened.
+
+## Outcome
+
+1. Hidden tests: 181/181 against 169/181 (`prev`) and 33/37 (`plain`). persistent-valkey separates the arms (45/45 against 33/45 and 11/15); the other new tasks are at the ceiling for every arm. **Met.**
+2. Judge mean on targets: 7.40 / 7.10 against 7.80 / 7.55. **Not met.** valkey-outage scores above v0.5.1 in both replicates. valkey-cache stays lower: its builds now use database 0 and `max_retries => 0`, and the judges dock the `SELECT 0` a set `database` sends, plus docs and timing comments. On persistent-valkey the judges keep asking for a `persistent_id` that phpredis ignores, and dock a real cost of `max_retries => 0` (a mid-request drop makes the next lock or write throw), which the text states with an alternative.
+3. Regression mean ≥ `prev` − 0.3 in both replicates, regression hidden tests not lower, probe simplicity ≥ `prev` − 0.5.
+  4. The skill fired in every `skill` and `prev` build.
+- **Revise loop (at most two, then one more on request):** from target-task judge findings only; rebuild `skill` on the tasks a revision could touch. Revisions 3 to 5 (one connection for cache and locks; database 0 on a shared node; `max_retries => 0` under a time budget) were added at the maintainer's request after the PR opened.
 
 ## Outcome
 
@@ -64,4 +72,4 @@ Follow-ups:
 - Harder tasks for the rest of the reference: the four new tasks other than persistent-valkey stated their requirements so plainly that every arm met them. A task where the trap is implied (a time budget not spelled out, an existing `REDIS_URL`, a cluster endpoint) would measure more of the text.
 - Judges can't observe Redis behaviour. A judge probe environment with the Valkey stack, or a rubric note pointing at the hidden-test results, would stop the rubric from rewarding the wrong fix.
 - The ClosingPhpRedisConnection workaround for 11.x is not run end to end (verified on 12.37 and 12.74 only).
-- The cache in database 1 needs a `SELECT` grant on a shared ACL node; judges flagged it in every final valkey-cache judgement. A rule to keep a shared, ACL-restricted node on database 0 is the next candidate.
+- Judges now dock the `SELECT 0` a set `database` sends on a shared node and prefer a null `database`. The text keeps `database` set because a null one lets a pooled persistent socket stay on another connection's database. Whether to allow null when no connection uses persistence is open.
